@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useOperationRead } from "./useOperationRead";
 import { ArrowRight, ArrowUpRight, BookOpen, Copy, Plus, Wallet2, X } from "lucide-react";
 import type { Network } from "./chainTypes";
 import { Flow } from "./Flow";
@@ -62,8 +63,8 @@ const bytes = (text: string) => new TextEncoder().encode(text).length;
 
 type RecipientGroup = { label: string; items: readonly (WalletReference | Contact)[] };
 
-function RecipientField({ row, number, groups, privateMode, recipients, open, toggle, onAddress, net }: {
-  row: Entry; number?: number; groups: readonly RecipientGroup[]; privateMode: boolean; net: Network;
+function RecipientField({ row, number, groups, sender, privateMode, recipients, open, toggle, onAddress, net }: {
+  row: Entry; number?: number; groups: readonly RecipientGroup[]; sender: WalletReference; privateMode: boolean; net: Network;
   recipients: RecipientNames; open: boolean; toggle: () => void; onAddress: (address: string) => void;
 }) {
   const id = number ? `send-recipient-${row.id}` : "send-recipient";
@@ -73,7 +74,8 @@ function RecipientField({ row, number, groups, privateMode, recipients, open, to
   const hintId = problem ? `${id}-error` : `${id}-name`;
   const pickerLabel = "Choose from contacts and wallets" + (number ? ` for recipient ${number}` : "");
   const matches = privateMode || open || !row.recipient || problem ? [] :
-    groups.flatMap(group => group.items.filter(item => item.address === row.recipient));
+    row.recipient === sender.address ? [sender] :
+      groups.flatMap(group => group.items.filter(item => item.address === row.recipient));
   // A saved alias does not change which wallet owns or tracks the address.
   const wallets = matches.filter(item => "kind" in item);
   const match = wallets.length === 1 ? wallets[0] : matches.length === 1 ? matches[0] : null;
@@ -152,13 +154,15 @@ type Sent = { readonly id: string; readonly address: string; readonly netDebit: 
  *   differently from the preview.
  * - Result: the transaction id and where it stands: waiting, in a block, final.
  */
-export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPending, contacts, privateMode, net, setting, balance, height, operations, signer, onAssets, onChanged, onActivity, onExit }: {
+export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPending, contacts, privateMode, net, setting, balance: readBalance, height, operations, signer, onAssets, onChanged, onActivity, onExit }: {
   profileId: string; selected: WalletReference | null; contacts: Contact[]; privateMode: boolean; net: Network; setting: NetworkSetting;
   wallets?: readonly WalletReference[]; onFrom?: (id: string) => void; fromPending?: boolean;
-  balance?: bigint; height?: bigint; operations?: Pick<AccountOperations, "assetBalances" | "balance"> & Partial<Pick<AccountOperations, "resolveName" | "reminders">>;
+  /** A pending profile refresh has no amount to show or use for a maximum. */
+  balance?: bigint | null; height?: bigint; operations?: Pick<AccountOperations, "assetBalances" | "balance"> & Partial<Pick<AccountOperations, "resolveName" | "reminders">>;
   /** The key that signs this account's next transaction (a rotated, second-key or multisig account is signed by the account signer, not the wallet's own key). */
   signer?: () => Promise<number | undefined>; onAssets?: () => void; onChanged: () => Promise<void>; onActivity?: () => void; onExit: () => void;
 }) {
+  const balance = readBalance ?? undefined;
   // The chain this screen sends on: an unanswered send is kept for it, so that the same address on another network neither raises nor clears the warning.
   const chain = trustedChain(setting);
   const account = JSON.stringify([chain?.chainId, chain?.genesisHash, selected?.address]);
@@ -191,7 +195,6 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
   const [copied, setCopied] = useState("");
   // Shown only if this wallet still uses a pre-migration per-wallet password.
   const [legacyPasswordNeeded, setLegacyPasswordNeeded] = useState(false);
-  const [hasCustomAssets, setHasCustomAssets] = useState(false);
   const passwordField = useRef<HTMLInputElement>(null);
   const working = useRef(false);
   const mounted = useRef(false);
@@ -255,15 +258,11 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
     setLegacyPasswordNeeded(false);
   }, [profileId, selected?.id]);
 
-  useEffect(() => {
-    if (!operations || !onAssets) { setHasCustomAssets(false); return; }
-    let cancelled = false;
-    operations.assetBalances().then(
-      list => { if (!cancelled) setHasCustomAssets(list.some(item => item.balance > 0n)); },
-      () => { if (!cancelled) setHasCustomAssets(false); }
-    );
-    return () => { cancelled = true; };
-  }, [operations, onAssets, height]);
+  // The navigation callback can change on every render. Only its availability matters here.
+  const assets = onAssets && selected?.kind === "phrase" ? operations?.assetBalances : undefined;
+  const readAssetHint = useCallback(async () => assets ? (await assets()).some(item => item.balance > 0n) : false,
+    [assets, net, profileId, walletId, selected?.address]);
+  const { value: hasCustomAssets } = useOperationRead(readAssetHint, "", height, { discardOnError: true, resetOnChange: true });
 
   // Where the sent transaction stands, read from the indexer until it is final (or the network has no finality), or until
   // the watch gives up: then the screen says so, and "Check again" starts it over.
@@ -331,6 +330,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
   };
   const updateRow = (id: string, field: "recipient" | "amount", value: string) => setRows(current => current.map(row => row.id === id ? { ...row, [field]: value } : row));
   const recipientField = (row: Entry, index?: number) => <RecipientField
+    sender={{ ...selected, name: senderLabel }}
     row={row} number={index === undefined ? undefined : index + 1} groups={groups} privateMode={privateMode} net={net}
     recipients={recipients} open={picker === row.id} toggle={() => setPicker(picker === row.id ? null : row.id)}
     onAddress={value => {
@@ -660,7 +660,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
                 {senders.map(wallet => <option value={wallet.id} key={wallet.id}>{wallet.name}{privateMode ? "" : ` · ${shortAddress(wallet.address)}`}</option>)}
               </select>
               : <strong>{senderLabel}</strong>}</div>
-            <small>{privateMode ? "••••" : balance === undefined ? "Balance unavailable" : `${formatAmount(net, balance)} available`}</small>
+            <small>{privateMode ? "••••" : readBalance === null ? "Updating…" : balance === undefined ? "Balance unavailable" : `${formatAmount(net, balance)} available`}</small>
           </div>
           {!privateMode && balance !== undefined && <small>{height === undefined ? "Read from the network." : `Read at block ${height.toLocaleString("en")}.`} The network fee is paid on top of what you send. Recent transfers may not appear in this balance yet.</small>}
         </div>

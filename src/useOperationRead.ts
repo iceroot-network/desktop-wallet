@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { errorText } from "./network";
+import { errorText, retryAfterOf } from "./network";
 
 export function useOperationRead<T>(read: (stopped: () => boolean) => Promise<T>, fallback: string, revision?: bigint,
-  options?: { discardOnError: boolean; resetOnChange?: boolean; retryOnceAfterMs?: number }) {
+  options?: { discardOnError: boolean; resetOnChange?: boolean; retryOnceAfterMs?: number; retryBlock?: bigint }) {
   const discardOnError = options?.discardOnError;
   const retryOnceAfterMs = options?.retryOnceAfterMs;
   // A display tied to a particular account or page cannot reuse the previous selection's result.
@@ -13,15 +13,20 @@ export function useOperationRead<T>(read: (stopped: () => boolean) => Promise<T>
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const refresh = useRef<() => void>(() => {});
+  const onBlock = useRef<() => void>(() => {});
   useEffect(() => {
     let current = true;
     let running = false;
     let again = false;
+    let answered = false;
     let retried = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let afterBlock: (() => void) | undefined;
+    onBlock.current = () => { afterBlock?.(); };
     // Show the first answer even if several blocks arrived while it was on the way.
     refresh.current = async () => {
       clearTimeout(timer);
+      afterBlock = undefined;
       if (running) { again = true; return; }
       running = true;
       do {
@@ -29,18 +34,28 @@ export function useOperationRead<T>(read: (stopped: () => boolean) => Promise<T>
         try {
           const next = await read(() => !current);
           if (!current) return;
+          answered = true;
           setDelivered(scope);
           setValue(next);
           setError("");
         } catch (reason) {
           if (!current) return;
           setDelivered(scope);
-          if (discardOnError || scope !== null) setValue(null);
+          // Only a successful answer from this exact selection can survive a refresh error.
+          if (discardOnError || (scope !== null && !answered)) setValue(null);
           setError(errorText(reason, fallback));
-          // A settings read has no block refresh. Allow one delayed retry for this visit or manual attempt.
-          if (retryOnceAfterMs && !again && !retried) {
+          // Retry a missed configuration once without requiring another block. After that,
+          // wait for both a later block and the cooldown. Never poll a successful setting.
+          if (retryOnceAfterMs && !again) {
+            const wait = Math.max(retryOnceAfterMs, (retryAfterOf(reason) ?? 0) * 1000);
+            const due = performance.now() + wait;
+            const schedule = () => {
+              afterBlock = undefined;
+              timer = setTimeout(() => { if (current) refresh.current(); }, Math.max(0, Math.ceil(due - performance.now())));
+            };
+            if (retried) afterBlock = schedule;
+            else schedule();
             retried = true;
-            timer = setTimeout(() => { if (current) refresh.current(); }, retryOnceAfterMs);
           }
         }
       } while (again);
@@ -49,6 +64,7 @@ export function useOperationRead<T>(read: (stopped: () => boolean) => Promise<T>
     return () => { current = false; clearTimeout(timer); };
   }, [read, fallback, attempt, discardOnError, scope, retryOnceAfterMs]);
   useEffect(() => { refresh.current(); }, [read, fallback, attempt, revision, discardOnError, scope, retryOnceAfterMs]);
+  useEffect(() => { if (options?.retryBlock !== undefined) onBlock.current(); }, [options?.retryBlock]);
   const current = delivered === scope;
   return { value: current ? value : null, error: current ? error : "", retry: () => { setError(""); setAttempt(count => count + 1); } };
 }

@@ -277,6 +277,21 @@ test.each(["late", "failed", "lagging", "removed"] as const)("startup alerts ret
   } finally { alerting.stop(); }
 });
 
+test("a payment refresh does not advance alert checks on other accounts", async () => {
+  const { reader: alerting, history } = reader();
+  const targets = [MAIN_TARGET(), FUNDER_TARGET()];
+  const partial = { ...read, wallets: read.wallets.map(w => w.ref.address === MAIN ? w : { ...w, awaitingRefresh: true as const }) };
+  try {
+    alerting.update(partial, targets);
+    await flush();
+    expect(history.count(MAIN)).toBe(1);
+    expect(history.count(FUNDER)).toBe(0);
+    alerting.update(read, targets);
+    await flush();
+    expect(history.count(FUNDER)).toBe(1);
+  } finally { alerting.stop(); }
+});
+
 test("startup alerts use the same starting height for wallets whose account reads finish in different blocks", async () => {
   const { reader: alerting, history, alerts } = reader();
   const { height } = read;

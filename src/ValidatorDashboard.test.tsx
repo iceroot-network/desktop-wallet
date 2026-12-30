@@ -5,7 +5,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import axe from "axe-core";
 import type { Network, ValidatorInfo } from "./chainTypes";
 import { ValidatorDashboard } from "./ValidatorDashboard";
-import { ChainError, type HeartwoodReader } from "./shared/wallet-ops/heartwood";
+import { ChainError } from "./heartwood";
+import type { HeartwoodReader } from "./shared/wallet-ops/heartwood";
 import recorded from "./test/validator-answers.json";
 import { addressFor } from "./test/addresses";
 import { recordedAddresses, recordedNetwork } from "./test/replay";
@@ -184,11 +185,20 @@ const staleNotice = "Showing the last successful read. This information may be o
 
 test.each([
   "outage", "busy", "first", "missing", "malformed", "unexpected body", "cancelled", "wrong chain", "different wallet", "different network",
+  "limited", "server", "gateway", "overloaded", "timeout", "invalid gateway", "not supported", "denied",
 ])("dashboard refresh retains only a matching successful read (%s)", async mode => {
   const initial = asValidator();
   const record = vi.fn(reads().record);
   const transient = new ChainError("unavailable", "The network is unavailable. Try again in a moment.");
   const reason = mode === "busy" ? new ChainError("refused", "Busy", { status: 503 })
+    : mode === "limited" ? new ChainError("rate-limited", "Limited", { status: 429 })
+    : mode === "server" ? new ChainError("refused", "Temporary", { status: 500 })
+    : mode === "gateway" ? new ChainError("unavailable", "Temporary", { status: 502 })
+    : mode === "overloaded" ? new ChainError("unavailable", "Temporary", { status: 503 })
+    : mode === "timeout" ? new ChainError("refused", "Temporary", { status: 504 })
+    : mode === "invalid gateway" ? new ChainError("bad-answer", "Malformed", { status: 502 })
+    : mode === "not supported" ? new ChainError("refused", "Unavailable", { status: 501 })
+    : mode === "denied" ? new ChainError("refused", "Denied", { status: 403 })
     : mode === "missing" ? new ChainError("refused", "Missing", { status: 404, nodeCode: "validator_not_found" })
     : mode === "malformed" ? new ChainError("bad-answer", "Malformed", { what: "validator.address" })
     : mode === "unexpected body" ? new ChainError("unavailable", "Unavailable", { status: 200 })
@@ -211,7 +221,7 @@ test.each([
     dashboard.rerender(view(602n));
   }
   const notice = await screen.findByRole("alert");
-  const keep = mode === "outage" || mode === "busy";
+  const keep = ["outage", "busy", "limited", "server", "gateway", "overloaded", "timeout"].includes(mode);
   expect(!!screen.queryByRole("heading", { name: "Overview" })).toBe(keep);
   expect(notice.textContent?.includes(staleNotice)).toBe(keep);
   if (!keep) return;
@@ -258,6 +268,32 @@ test("dashboard refresh marks separate record and seat failures and clears each 
   expect(facts()["Seat"]).toBe("Holds a seat");
   dashboard.rerender(view(603n));
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+});
+
+test("reward progress reflects the new run while the last complete total stays visible", async () => {
+  const source = reads();
+  let more = false;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const rewardBlocks: ValidatorReads["rewardBlocks"] = async (address, query) => {
+    if (more && query.minTimeMs !== undefined && query.minTimeMs <= TIP - 30 * 86_400_000) await gate;
+    return source.rewardBlocks(address, query);
+  };
+  show(reads({ rewardBlocks, blockTime: async height => height === 1 ? TIP - 100 * 86_400_000 : TIP - 60_000 }));
+  open("Rewards");
+  await screen.findByText(/^Counted 30 UTC days/);
+  const totals = () => document.querySelector(".validator-totals")?.textContent;
+  const complete = totals();
+  more = true;
+  try {
+    open("Count more");
+    await screen.findByText("Counting rewards for 30 of 90 UTC days.");
+    expect(screen.queryByText(/^Counted 30 UTC days/)).toBeNull();
+    expect(totals()).toBe(complete);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Count more" }).disabled).toBe(true);
+  } finally { await act(async () => release()); }
+  await screen.findByText(/^Counted 90 UTC days/);
+  expect(screen.queryByText(/^Counting rewards for/)).toBeNull();
 });
 
 test.each(["outage", "malformed"])("dashboard refresh never reports a partial calculation as the previous total (%s)", async mode => {
@@ -610,6 +646,31 @@ test.each(["fixed", "moved", "longer head", "moved twice", "closed"])("earlier r
     expect(rounds).toHaveBeenLastCalledWith(expect.anything(), mode === "fixed" ? 2 : latest().length, 50);
     expect(rounds).toHaveBeenCalledTimes(mode === "fixed" ? 2 : 4);
   }
+});
+
+test.each([3, 5])("a changed round count refreshes the first page before using new offsets (%i)", async total => {
+  const page = (ids: number[], count: number) => readRounds({
+    block_identifier: { index: 600, hash: "b".repeat(64) }, timestamp: TIP, total_count: count,
+    rounds: ids.map(round => ({ round, snapshot_time_ms: TIP, rank: 2, seated: true, vote_weight: "0", voters: 0 })),
+  });
+  const rounds = vi.fn().mockResolvedValueOnce(page([24, 23], 4))
+    .mockResolvedValueOnce(page(total === 5 ? [23, 22] : [21], total))
+    .mockResolvedValueOnce(page([25, 24], total))
+    .mockResolvedValueOnce(page(total === 5 ? [23, 22, 21] : [21], total));
+  show(reads({ rounds }));
+  open("Ranking history");
+  fireEvent.click(await screen.findByRole("button", { name: "Show earlier rounds" }));
+  const warning = await screen.findByRole("alert");
+  expect(warning.textContent).toContain("The round list changed. Refresh the list and try again.");
+  const ids = () => screen.getAllByRole("rowheader").map(row => row.textContent);
+  expect(ids()).toEqual(["24", "23"]);
+  fireEvent.click(within(warning).getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(ids()).toEqual(["25", "24"]));
+  expect(rounds).toHaveBeenLastCalledWith(expect.anything(), 0, 50);
+  expect(screen.queryByRole("alert")).toBeNull();
+  open("Show earlier rounds");
+  await waitFor(() => expect(ids()).toHaveLength(total));
+  expect(new Set(ids()).size).toBe(total);
 });
 
 test.each(["overlap", "total", "empty", "order"])("earlier ranking pages refuse inconsistent replies and allow unranked gaps (%s)", async mode => {

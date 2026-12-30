@@ -2,7 +2,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import * as activityRows from "./activityRows";
-import { WalletActivity, WalletOverview, WalletReceive, WalletSelect, shortAddress } from "./WalletPages";
+import { WalletActivity, WalletAssets, WalletOverview, WalletReceive, WalletSelect, shortAddress } from "./WalletPages";
 import { qrModules, qrPath } from "./QrCode";
 import { addressProblem, formatAmount, historyOf, loadWalletData, safeText } from "./walletData";
 import { localDisplayNames, type WalletReference } from "./storage";
@@ -168,6 +168,40 @@ test("the overview displays an exact portfolio sum above one account's u128 limi
   render(<WalletOverview net={net} data={data} selectedWalletId="0" onSelectWallet={vi.fn()}
     onWallets={vi.fn()} onOpenWallet={vi.fn()} onGovernance={vi.fn()} />);
   expect(portfolioAmount()).toBe(`340,282,366,920,938,463,463.374607431768211456 ${net.token.symbol}`);
+});
+
+test.each(["activity", "assets"])("a payment refresh withholds earlier detail balances for %s", async screenName => {
+  const Page = screenName === "activity" ? WalletActivity : WalletAssets;
+  const { net } = await recordedNetwork();
+  const [address] = recordedHistories();
+  const data = await loadWalletData(net, [{ id: "waiting", name: "Sample", address }]);
+  const partial = { ...data, wallets: [{ ...data.wallets[0], balance: 0n, awaitingRefresh: true as const }] };
+  const props = { net, selectedWalletId: "waiting", onSelectWallet: vi.fn() };
+  const view = render(<Page {...props} data={partial} />);
+  const amount = () => screen.getByText("Available balance").nextElementSibling?.textContent;
+  expect(amount()).toBe("Updating…");
+  expect(screen.queryByText(/This wallet holds no test/)).toBeNull();
+  view.rerender(<Page {...props} data={partial} hideBalances />);
+  expect(amount()).toBe("••••");
+  view.rerender(<Page {...props} data={data} />);
+  expect(amount()).not.toBe("Updating…");
+});
+
+test("an incomplete payment refresh avoids a total across different reads", async () => {
+  const [first, second] = recordedAddresses();
+  const { net } = await recordedNetwork({ balances: { [second]: 5n * 10n ** 18n } });
+  const data = await loadWalletData(net, [
+    { id: "sent", name: "First", address: first },
+    { id: "waiting", name: "Second", address: second },
+  ]);
+  const partial = { ...data, wallets: [data.wallets[0], { ...data.wallets[1], awaitingRefresh: true as const }] };
+  const props = { net, selectedWalletId: "sent", onSelectWallet: vi.fn(), onOpenWallet: vi.fn(), onWallets: vi.fn(), onGovernance: vi.fn() };
+  const view = render(<WalletOverview {...props} data={partial} />);
+  expect(portfolioAmount()).toBe("Updating…");
+  view.rerender(<WalletOverview {...props} data={partial} hideBalances />);
+  expect(portfolioAmount()).toBe("••••");
+  view.rerender(<WalletOverview {...props} data={data} />);
+  expect(portfolioAmount()).toBe(formatAmount(net, data.wallets[0].balance + data.wallets[1].balance));
 });
 
 test("the overview excludes tracked balances, previews only the scoped wallet and opens it explicitly", async () => {

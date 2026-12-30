@@ -7,7 +7,7 @@ import type { Network, WatchEvent } from "./chainTypes";
 import { NetworkMismatch } from "./iceRootErrors";
 import { NodeUnavailable, WrongPasswordOrCorrupt } from "./test/chainErrors";
 import { nextPhrase } from "./test/phrases";
-import { keyOf } from "./test/addresses";
+import { addressFor, keyOf } from "./test/addresses";
 import { KEYSTORE, KEYSTORE_PHRASE } from "./test/keystore";
 import { testOperationScreen } from "./test/operationScreen";
 import App, { DESCRIPTION_GAP_PX } from "./App";
@@ -101,7 +101,7 @@ function wireNativeVaultHelpers() {
     native.shows += 1;
     if (password !== TEST_PASSWORD) throw new PqError("WrongPassword", "That password did not unlock this profile.");
     const stored = await stores.load(_profile, walletId);
-    if (!stored) throw new PqError("KeystoreMissing", "The saved keystore file for this wallet could not be found.");
+    if (!stored) throw toPqError({ code: "KeystoreMissing" });
     if (stored !== KEYSTORE) throw new WrongPasswordOrCorrupt();
     if (keyOf(KEYSTORE_PHRASE, place.index).address !== place.address) throw new Error("This keystore belongs to another wallet.");
     return KEYSTORE_PHRASE.split(" ");
@@ -145,6 +145,34 @@ test("the connection status follows the top bar theme in both directions", async
   expect(await theme()).toBe("light");
   fireEvent.click(screen.getByRole("button", { name: "Use dark theme" }));
   expect(await theme()).toBe("dark");
+});
+
+test("a profile save with the same accounts keeps the paced wallet subscription", async () => {
+  const watch = vi.spyOn(net, "watch").mockImplementation(() => () => {});
+  const save = testVault.mocks.save.getMockImplementation()!;
+  // The vault returns a fresh array even if only a contact changed.
+  testVault.mocks.save.mockImplementation(profile => save(parseUserProfile(profile)));
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  await unlockFromChooser("Test profile");
+  await vi.waitFor(() => expect(watch).toHaveBeenCalled());
+  const starts = watch.mock.calls.length;
+  const nav = within(await screen.findByRole("navigation", { name: "Main navigation" }));
+  fireEvent.click(nav.getByRole("button", { name: "Contacts" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Add contact" }));
+  fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Sample contact" } });
+  fireEvent.change(screen.getByLabelText(/^Address/), { target: { value: recordedAddresses()[1] } });
+  const button = screen.getByRole<HTMLButtonElement>("button", { name: "Save contact" });
+  await vi.waitFor(() => expect(button.disabled).toBe(false));
+  fireEvent.click(button);
+  await screen.findByText("Contact saved.");
+  expect(watch).toHaveBeenCalledTimes(starts);
+
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Rename, Watched" }));
+  await renameTo("Revised");
+  await screen.findByRole("button", { name: "Rename, Revised" });
+  expect(watch).toHaveBeenCalledTimes(starts);
 });
 
 test("opens a profile, pins the devnet identity and shows the balance the node reports", async () => {
@@ -541,9 +569,10 @@ async function chooseFromWallets(name: string) {
   return within(heading.closest<HTMLElement>(".wallet-detail-shell")!);
 }
 
-test.each(["current", "legacy", "missing", "stale", "closed", "wrong"] as const)(
+test.each(["current", "legacy", "hidden", "missing", "stale", "closed", "wrong"] as const)(
   "wallet details update only a marked local wallet (%s)", async mode => {
     loadHeldProfile();
+    if (mode === "hidden") testVault.seed({ userProfiles: [{ ...testVault.currentProfile("profile")!, hideBalances: true }] });
     const original = testVault.mocks.unlock.getMockImplementation()!;
     const save = testVault.mocks.save.getMockImplementation()!;
     const marked = mode === "current" ? [] : ["held", "tracked"];
@@ -552,7 +581,7 @@ test.each(["current", "legacy", "missing", "stale", "closed", "wrong"] as const)
     let finish!: () => void;
     const wait = new Promise<void>(resolve => { finish = resolve; });
     updateWallet.mockReset().mockImplementation(async (_profile: string, _wallet: string, _place: unknown, _active: () => boolean, previous?: string) => {
-      if (mode === "missing") throw new PqError("KeystoreMissing", "The saved keystore file for this wallet could not be found.");
+      if (mode === "missing") throw toPqError({ code: "KeystoreMissing" });
       if (mode === "stale") return;
       if (previous === undefined) throw new PqError("LegacyWalletPasswordRequired", "Previous password required.");
       if (mode === "wrong") throw new PqError("WrongPassword", "That password did not open this wallet.");
@@ -573,7 +602,7 @@ test.each(["current", "legacy", "missing", "stale", "closed", "wrong"] as const)
       fireEvent.click(detail.getByRole("button", button));
       const field = /Previous password of Main/;
       if (mode === "stale" || mode === "missing") {
-        await detail.findByText(mode === "stale" ? success : "The saved keystore file for this wallet could not be found.");
+        await detail.findByText(mode === "stale" ? success : toPqError({ code: "KeystoreMissing" }).message);
         expect(detail.queryByLabelText(field)).toBeNull();
         expect(updateWallet).toHaveBeenCalledTimes(1);
         return;
@@ -582,7 +611,11 @@ test.each(["current", "legacy", "missing", "stale", "closed", "wrong"] as const)
       expect(input.type).toBe("password");
       expect(input.autocomplete).toBe("off");
       const [address] = recordedAddresses();
-      expect(within(detail.getByRole("form", button)).getByText(address)).toBeTruthy();
+      const prompt = detail.getByRole("form", button);
+      if (mode === "hidden") {
+        expect(prompt.outerHTML.includes(address)).toBe(false);
+        expect(within(prompt).getByText("••••••••••••")).toBeTruthy();
+      } else expect(within(prompt).getByText(address)).toBeTruthy();
       const [id, wallet, place] = updateWallet.mock.calls[0]!;
       expect([id, wallet]).toEqual(["profile", "held"]);
       expect(place).toMatchObject({ index: 0, address });
@@ -994,6 +1027,31 @@ test("Peers’ description takes the pointer, and a strip above it covers the ga
   } finally { box.remove(); sheet.ownerNode?.remove(); }
 });
 
+test("the dashboard section survives a disconnect only within the same visit", async () => {
+  const { net: live, node, report, fail } = await heldProfileOnSwitchableNode();
+  const [validator] = (await loadWalletData(live, [])).validators;
+  heldIsValidator(live, validator.name);
+  report(blockEvent());
+  const enter = async () => {
+    const detail = await openWalletActions("Main");
+    fireEvent.click(await detail.findByRole("button", { name: "Validator dashboard" }));
+  };
+  const sections = () => screen.findByRole("navigation", { name: "Validator sections" });
+  const selected = (el: HTMLElement) => el.querySelector('button[aria-pressed="true"]')?.textContent;
+  await enter();
+  const before = await sections();
+  fireEvent.click(within(before).getByRole("button", { name: "Rewards" }));
+  expect(selected(before)).toBe("Rewards");
+  await fail();
+  expect(before.isConnected).toBe(false);
+  expect(screen.queryByRole("navigation", { name: "Validator sections" })).toBeNull();
+  node.state = "up";
+  report(blockEvent());
+  expect(selected(await sections())).toBe("Rewards");
+  await enter();
+  expect(selected(await sections())).toBe("Overview");
+});
+
 test("Profile shows the selected wallet's validator, and nothing while a failed read waits for its check", async () => {
   const { net: live, node, report, fail } = await heldProfileOnSwitchableNode();
   const [validator] = (await loadWalletData(live, [])).validators;
@@ -1392,6 +1450,37 @@ test("the wallet band shows the full address, never a shortened one", async () =
   expect(document.querySelector(".wallet-band-address code")?.textContent).toBe(address);
 });
 
+test.each([999, 1000])("the address book permits the last addition and existing edits at %i contacts", async count => {
+  const contacts = Array.from({ length: count }, (_, index) => ({
+    id: `entry${index}`, name: `Entry ${index}`, address: addressFor(`Contact ${index}`), note: "",
+  }));
+  testVault.seed({ userProfiles: [parseUserProfile({ ...testVault.currentProfile("profile")!, contacts })] });
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  await unlockFromChooser("Test profile");
+  fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Contacts" }));
+  const full = count === 1000;
+  const heading = within(document.querySelector<HTMLElement>(".page-heading")!);
+  const notice = "This profile already has 1,000 contacts. Remove a contact before adding another.";
+  expect(document.body.textContent?.includes(notice)).toBe(full);
+  if (full) {
+    expect(heading.queryByRole("button", { name: "Add contact" })).toBeNull();
+    fireEvent.click(document.querySelector('button[aria-label="Edit Entry 0"]')!);
+  } else {
+    fireEvent.click(heading.getByRole("button", { name: "Add contact" }));
+  }
+  fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Updated" } });
+  const address = full ? contacts[0]!.address : recordedAddresses()[0];
+  if (!full) fireEvent.change(screen.getByLabelText(/^Address/), { target: { value: address } });
+  const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save contact" });
+  await vi.waitFor(() => expect(save.disabled).toBe(false));
+  fireEvent.click(save);
+  await screen.findByText("Contact saved.");
+  const saved = parseUserProfile(testVault.currentProfile("profile")).contacts;
+  expect(saved).toHaveLength(1000);
+  expect(saved[full ? 0 : 999]).toMatchObject({ name: "Updated", address });
+});
+
 test.each(["add", "edit", "registered", "unique", "existing duplicate", "wallet also saved"] as const)(
   "a contact save checks the latest destinations in this profile (%s)", async mode => {
     const [first, second, third] = recordedAddresses();
@@ -1700,8 +1789,34 @@ async function idleWithOpenKey(strict = false) {
   window.dispatchEvent(new Event("pointerdown"));
 }
 
+test.each(["setup", "upgrade"])("interrupted profile setup explains a system lock during %s", async mode => {
+  const original = testVault.currentProfile("profile")!;
+  testVault.seed({ userProfiles: [], legacyProfiles: mode === "upgrade" ? [{ ...original, id: "legacy", name: "Example" }] : [] });
+  render(<App />);
+  if (mode === "upgrade") {
+    fireEvent.click((await screen.findByText("Example")).closest("button")!);
+    await screen.findByRole("heading", { name: "Upgrade Example" });
+  } else {
+    fireEvent.click(await screen.findByRole("button", { name: /Create profile/ }));
+    fireEvent.change(await screen.findByLabelText(/^Profile name/), { target: { value: "Sample entry" } });
+  }
+  const [enabled, lock] = system.configure.mock.calls.at(-1)!;
+  expect(enabled).toBe(true);
+  await act(async () => { lock(); });
+  await screen.findByRole("heading", { name: /Welcome (back|to IceRoot)/ });
+  expect(screen.queryByDisplayValue("Sample entry")).toBeNull();
+  const message = mode === "upgrade"
+    ? "Profile upgrade closed because the device went to sleep or the screen locked. Select the profile to continue."
+    : "Profile setup closed because the device went to sleep or the screen locked. Please start again.";
+  expect(screen.getByText(message).getAttribute("role")).toBe("status");
+  expect(screen.queryByText(/without input/)).toBeNull();
+  expect(testVault.isUnlocked()).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: /Create profile/ }));
+  expect(screen.queryByText(message)).toBeNull();
+});
+
 test.each(["creation", "upgrade", "short", "active", "cancel", "pagehide"] as const)(
-  "interrupted profile setup explains only an idle closure (%s)", async mode => {
+  "interrupted profile setup distinguishes idle closure from leaving (%s)", async mode => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const minutes = mode === "short" ? 1 : 5;
     localStorage.setItem(LOCK_KEY, String(minutes));
@@ -1735,7 +1850,7 @@ test.each(["creation", "upgrade", "short", "active", "cancel", "pagehide"] as co
       await screen.findByRole("heading", { name: /Welcome (back|to IceRoot)/ });
       expect(screen.queryByDisplayValue("Demo input")).toBeNull();
       if (mode === "cancel" || mode === "pagehide") {
-        expect(screen.queryByText(/without input/)).toBeNull();
+        expect(screen.queryByText(/without input|device went to sleep/)).toBeNull();
         return;
       }
       const message = mode === "upgrade" ? "Profile upgrade closed after five minutes without input. Select the profile to continue."
@@ -2678,12 +2793,13 @@ async function startSampleImport() {
   fireEvent.click(screen.getByRole("button", { name: "Import wallet" }));
 }
 
-test.each([false, true])("a duplicate import of a signing wallet never recommends removing it (cleanup failed %s)", async failed => {
+test.each([false, true])("a duplicate signing wallet import distinguishes an interrupted removal from failed cleanup (%s)", async failed => {
   loadHeldProfile();
   if (failed) stores.remove.mockRejectedValueOnce(new Error("unavailable"));
   await startSampleImport();
   const message = "This address is already a wallet of this profile.";
-  await screen.findByText(failed ? message + " The extra encrypted file could not be removed." : message);
+  await screen.findByText(failed ? message + " The extra encrypted file could not be removed."
+    : message + " If you started removing this wallet, finish removal before importing it again.");
   expect(screen.queryByText(/remove the tracked wallet/i)).toBeNull();
   expect(testVault.currentProfile("profile")?.wallets).toMatchObject([{ id: "held", kind: "phrase" }, { id: "tracked", kind: "watch" }]);
   expect(stores.remove).toHaveBeenCalledTimes(1);
@@ -4090,13 +4206,14 @@ test("creating a profile lands on un-blurred Overview and clicking Create wallet
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
-test.each(["success", "refused", "unknown", "left", "new session"] as const)(
+test.each(["success", "refused", "locked", "unknown", "left", "new session"] as const)(
   "the password change result belongs to the original locked profile (%s)", async outcome => {
     mocks.open.mockReturnValue(new Promise(() => {}));
     let finish!: () => void;
     testVault.mocks.changePassword.mockImplementationOnce(async () => {
       await new Promise<void>(resolve => { finish = resolve; });
       if (outcome === "refused") throw new PqError("WrongPassword", "Declined");
+      if (outcome === "locked") throw toPqError({ code: "VaultLocked" });
       if (outcome === "unknown") throw new Error("Unconfirmed result");
     });
     render(<App />);
@@ -4130,7 +4247,7 @@ test.each(["success", "refused", "unknown", "left", "new session"] as const)(
     expect(testVault.mocks.changePassword).toHaveBeenCalledTimes(1);
     expect(document.body.textContent).not.toContain(next);
     const message = outcome === "unknown" ? "The password change could not be confirmed."
-      : outcome === "refused" ? "Your profile password did not change." : "Your profile password changed. Use the new password.";
+      : outcome === "refused" || outcome === "locked" ? "Your profile password did not change." : "Your profile password changed. Use the new password.";
     if (stale) expect(document.body.textContent).not.toContain(message);
     else {
       const notice = screen.getByText(/Profile locked because the device/);
@@ -4520,6 +4637,24 @@ test.each([
     expect(localStorage.getItem(orphan)).toBe("1");
     expect(testVault.mocks.save).not.toHaveBeenCalled();
   } finally { localStorage.clear(); }
+});
+
+test("the Profile editor normalizes a pasted tab before saving the name and later preferences", async () => {
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  const save = testVault.mocks.save.getMockImplementation()!;
+  testVault.mocks.save.mockImplementation(profile => save(parseUserProfile(profile)));
+  render(<App />);
+  await unlockFromChooser("Test profile");
+  fireEvent.click(await screen.findByRole("button", { name: "Profile" }));
+  const name = screen.getByRole<HTMLInputElement>("textbox", { name: "Name" });
+  fireEvent.change(name, { target: { value: "Rainy\tDay" } });
+  expect(name.value).toBe("Rainy Day");
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(testVault.currentProfile("profile")?.name).toBe("Rainy Day"));
+
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  fireEvent.click(screen.getByRole("switch", { name: "Hide balances" }));
+  await vi.waitFor(() => expect(testVault.currentProfile("profile")).toMatchObject({ name: "Rainy Day", hideBalances: true }));
 });
 
 test("saving a 0.1.10 profile name preserves its portrait, precise background, motion, wallets and contacts", async () => {

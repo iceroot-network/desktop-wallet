@@ -120,28 +120,22 @@ export function usePagedList<T extends { id: string }>(
   };
 }
 
-/** Runs a read on the confirmed node when the page shows and when the chain moves; answers its data or the sentence of its failure. */
-export function useChain<T>(operations: Pick<AccountOperations, "read">, deps: readonly unknown[], load: (reader: HeartwoodReader) => Promise<T>, failure: string) {
-  const [state, setState] = useState<{ data: T | null; error: string }>({ data: null, error: "" });
-  useEffect(() => {
-    let active = true;
-    operations.read(load).then(
-      data => { if (active) setState({ data, error: "" }); },
-      reason => { if (active) setState(before => ({ ...before, error: errorText(reason, failure) })); },
-    );
-    return () => { active = false; };
-    // The load is a closure over what `deps` names.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [operations, ...deps]);
-  return state;
+/** Only a change of selection replaces a pending read. New blocks request one follow-up. */
+export function useChain<T>({ operations, height, revision }: Pick<DataProps, "operations" | "height" | "revision">,
+  selection: readonly unknown[], load: (reader: HeartwoodReader) => Promise<T>, failure: string, options?: { keepOnError: boolean }) {
+  const { id, address } = operations.wallet();
+  // The caller lists any other values captured by load in selection.
+  const read = useCallback(() => operations.read(load), [operations, id, address, revision, ...selection]);
+  const { value, error } = useOperationRead(read, failure, height, { discardOnError: !options?.keepOnError, resetOnChange: true });
+  return { data: value, error };
 }
 
 export const settingsRead = { discardOnError: true, resetOnChange: true, retryOnceAfterMs: 5_000 } as const;
 
 /** The asset release's facts of the network (the clock the time locks count by, the minimums, what is switched on). */
-export function useRelease(operations: Pick<AccountOperations, "read">): { release: AssetRelease | null; error: string } {
+export function useRelease(operations: Pick<AccountOperations, "read">, height?: bigint): { release: AssetRelease | null; error: string } {
   const read = useCallback(() => operations.read(readRelease), [operations]);
-  const { value, error } = useOperationRead(read, "The network settings could not be read.", undefined, settingsRead);
+  const { value, error } = useOperationRead(read, "The network settings could not be read.", undefined, { ...settingsRead, retryBlock: height });
   return { release: value, error };
 }
 
@@ -164,7 +158,7 @@ export function useAssetChoice(assets: readonly AssetRef[]) {
 
 /** The network coin is the initial choice until the holder selects an asset. */
 export function useHeldAssets(props: Pick<DataProps, "operations" | "height" | "revision">) {
-  const { data, error } = useChain(props.operations, [props.height, props.revision], reader => reader.assetBalances(props.operations.wallet().address), copy.assetsError);
+  const { data, error } = useChain(props, [], reader => reader.assetBalances(props.operations.wallet().address), copy.assetsError);
   const { ticker } = props.operations;
   const native = rootRef(ticker);
   const held = (data ?? []).map(({ id, symbol, decimals }) => shownAsset({ id, symbol, decimals }, ticker));
@@ -182,7 +176,7 @@ export function RequestFlow({ title, form, ready, make, recipients, sentSummary,
   sentAction?: (sent: { readonly id: string; readonly after?: readonly ReviewRow[] }) => ReactNode; children: ReactNode;
 }) {
   const address = props.operations.wallet().address;
-  const { data: balance } = useChain(props.operations, [props.height, props.revision], reader => reader.account(address).then(state => state.balance), "");
+  const { data: balance } = useChain(props, [], reader => reader.account(address).then(state => state.balance), "");
   const names = recipients?.named ? recipients : undefined;
   return <WalletOperationFlow {...props} title={title} recipientNames={names}
     form={{ kind: "request", key: JSON.stringify(form), make: entries => guarded(make(names ? entries : recipients?.payments ?? []), props.operations.read, address) }}

@@ -133,7 +133,7 @@ export function RoundsSection(props: SectionProps) {
   const head = first.state.status === "ready" ? first.state.data : null;
   const [extended, setExtended] = useState<{ head: RoundPage; rows: readonly RoundEntry[] } | null>(null);
   const [reading, setReading] = useState(false);
-  const [problem, setProblem] = useState<{ head: RoundPage; message: string } | null>(null);
+  const [problem, setProblem] = useState<{ head: RoundPage; message: string; refresh?: boolean } | null>(null);
   const latest = useRef(head);
   const pending = useRef<object | null>(null);
   useLayoutEffect(() => {
@@ -166,7 +166,12 @@ export function RoundsSection(props: SectionProps) {
           if (rows.length === current.total) return;
           continue;
         }
-        if (!page || page.total !== start.total || !validRounds(page, rows)) break;
+        if (!page) break;
+        if (page.total !== start.total && validRounds(page, [])) {
+          setProblem({ head: start, message: "The round list changed. Refresh the list and try again.", refresh: true });
+          return;
+        }
+        if (page.total !== start.total || !validRounds(page, rows)) break;
         setExtended({ head: start, rows: [...rows, ...page.rounds] });
         return;
       }
@@ -192,7 +197,10 @@ export function RoundsSection(props: SectionProps) {
         </tr>)}</tbody>
       </table>
       {head && shown.length < head.total && <div className="flow-actions"><button type="button" className="button button-ghost" disabled={reading} onClick={() => { void loadEarlier(); }}>{reading ? "Reading…" : "Show earlier rounds"}</button></div>}
-      {problem?.head === head && <p role="alert" className="flow-error">{problem.message}</p>}
+      {problem?.head === head && <p role="alert" className="flow-error">{problem.message}
+        {problem.refresh && <> <button type="button" className="text-link" disabled={first.refreshing || reading}
+          onClick={() => { setProblem(null); first.retry(); }}>Retry</button></>}
+      </p>}
     </>}
     {head && <ReadAt stamp={head.stamp} appHeight={appHeight} calendar={calendar} />}
   </div>;

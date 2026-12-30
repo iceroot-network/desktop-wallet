@@ -11,7 +11,7 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { nextNavItem, scrollItemIntoNav, useNavMore } from "./navScroll";
 import { AssetIllustration, IceLandscape } from "./Illustrations";
-import { contactsAfterRemoval, emptyProfileIndex, isPinDeclined, localDisplayNames, MAX_DEVICE_PROFILES, MAX_PROFILE_WALLETS, networkDisplayLabel, PROFILE_LIMIT_NOTICE } from "./storage";
+import { contactsAfterRemoval, emptyProfileIndex, isPinDeclined, localDisplayNames, localNameInput, MAX_DEVICE_PROFILES, MAX_PROFILE_CONTACTS, MAX_PROFILE_WALLETS, networkDisplayLabel, PROFILE_LIMIT_NOTICE } from "./storage";
 import type { Contact, ProfileIndex, ProfileSummary, UnlockedProfileData, UserProfile, WalletReference } from "./storage";
 import {
   changeProfilePassword,
@@ -49,7 +49,7 @@ import { WalletOverview, WalletAssets, WalletActivity, WalletReceive } from "./W
 import { NetworkStatusPanel } from "./NetworkStatusPanel";
 import { ValidatorVotingHint, WalletGovernance } from "./GovernancePage";
 import { ValidatorProfile } from "./ValidatorProfile";
-import { ValidatorDashboard } from "./ValidatorDashboard";
+import { ValidatorDashboard, type ValidatorSection } from "./ValidatorDashboard";
 import { ownValidator } from "./validator";
 import { defaultNetwork, errorText, changedIdentity, isNetworkChanged, isNodeFailure, type NetworkSetting } from "./network";
 import { lockAll, subscribeLocks } from "./keys";
@@ -141,6 +141,7 @@ type Page = "profile" | "walletDetail" | "overview" | "wallets" | "assets" | "ac
 type Visit = { page: Page; walletId: string | null; tab: WalletTab };
 const HISTORY_LIMIT = 100;
 const WALLET_LIMIT_NOTICE = `This profile already has ${MAX_PROFILE_WALLETS} wallets.`;
+const CONTACT_LIMIT_NOTICE = `This profile already has ${MAX_PROFILE_CONTACTS.toLocaleString("en-US")} contacts. Remove a contact before adding another.`;
 
 /** Why the inactivity lock ended a wallet creation, after `minutes` without input. */
 function creationStopped(minutes: LockMinutes): string {
@@ -239,7 +240,7 @@ export default function App() {
   const [assetTarget, setAssetTarget] = useState<{ scope: string; id: string } | null>(null);
   const [flowReturn, setFlowReturn] = useState<FlowReturn | null>(null);
   const [openedWallet, setOpenedWallet] = useState<{ profileId: string; walletId: string } | null>(null);
-  const [data, setData] = useState<WalletData | null>(null);
+  const [readData, setData] = useState<WalletData | null>(null);
   const [net, setNet] = useState<Network | null>(null);
   const [networkError, setNetworkError] = useState("");
   const [identityChange, setIdentityChange] = useState<{ pinned: string; served: string } | null>(null);
@@ -255,6 +256,18 @@ export default function App() {
   const [retry, setRetry] = useState(0);
   const activeProfile = unlocked?.profile ?? null;
   const activeProfileId = activeProfile?.id ?? null;
+  const walletRefs = activeProfile?.wallets;
+  const accounts = JSON.stringify(walletRefs?.map(({ id, address }) => [id, address]));
+  // An in-flight read may still hold the labels from before a local edit.
+  const data = useMemo<WalletData | null>(() => {
+    if (!readData || !walletRefs) return null;
+    const current = new Map(walletRefs.map(ref => [ref.id, ref]));
+    function withCurrentLabel<T extends { ref: { id: string; address: string } }>(row: T) {
+      const ref = current.get(row.ref.id);
+      return ref?.address === row.ref.address ? [{ ...row, ref }] : [];
+    }
+    return { ...readData, wallets: readData.wallets.flatMap(withCurrentLabel), unreadable: readData.unreadable.flatMap(withCurrentLabel) };
+  }, [readData, walletRefs]);
   const networkKey = activeProfile ? `${activeProfile.network.kind}|${activeProfile.network.relay}|${activeProfile.network.indexer ?? ""}` : "";
   const [backgroundPreview, setBackgroundPreview] = useState<{ backgroundId: string; backgroundMotion: boolean } | null>(null);
   const [action, setAction] = useState<AppAction | null>(null);
@@ -396,6 +409,7 @@ export default function App() {
   const selected = state.profiles.find(profile => profile.id === state.selectedWalletId) ?? state.profiles[0] ?? null;
   const signingWallets = state.profiles.filter(profile => profile.kind === "phrase");
   const walletLimit = state.profiles.length >= MAX_PROFILE_WALLETS;
+  const contactLimit = state.contacts.length >= MAX_PROFILE_CONTACTS;
   // The Validator page is for a wallet whose account is a registered validator; the data of the connected network says so, with no read of its own.
   const selectedView = data?.wallets.find(wallet => wallet.ref.id === selected?.id);
   const isValidator = data !== null && selectedView !== undefined && ownValidator(selectedView.info, data.validators) !== undefined;
@@ -415,6 +429,11 @@ export default function App() {
   const flowScope = JSON.stringify([activeProfile?.id, selected?.id, selected?.address,
     activeProfile?.network.chainId, activeProfile?.network.nethash]);
   const walletViewKey = JSON.stringify([profileEpoch, flowScope, state.network.kind, state.network.relay, state.network.indexer]);
+  // Keep only the selected section while the dashboard has to unmount for a network check.
+  const [dashboardTab, setDashboardTab] = useState<{ scope: string; section: ValidatorSection } | null>(null);
+  useEffect(() => {
+    if (page !== "validatorDashboard" || dashboardTab?.scope !== walletViewKey || identityChange) setDashboardTab(null);
+  }, [page, walletViewKey, dashboardTab, identityChange]);
   // An Activity link applies only to this visit, on the wallet and network that opened it.
   useEffect(() => {
     if (assetTarget && (page !== "assets" || assetTarget.scope !== walletViewKey)) setAssetTarget(null);
@@ -608,9 +627,9 @@ export default function App() {
   }, [activeProfileId, retry, networkKey]);
   useEffect(() => () => connectionStore.closed(), []);
 
-  // Step 2: read the wallets now, after every new block and after a confirmed transaction.
-  const walletRefs = activeProfile?.wallets;
-  const following = useRef<FollowedWallets | null>(null);
+  // Keep automatic reads paced while prioritizing the sender after a transaction.
+  const following = useRef<{ net: Network; watch: FollowedWallets } | null>(null);
+  // A vault save copies the array. Only a new session, network or account list needs a fresh read.
   useEffect(() => {
     if (!net || !walletRefs) return;
     const follow = followWallets(net, walletRefs, {
@@ -618,9 +637,9 @@ export default function App() {
       onSync: connectionStore.syncChanged,
       onError: readFailed,
     });
-    following.current = follow;
+    following.current = { net, watch: follow };
     return () => { following.current = null; follow.stop(); };
-  }, [net, walletRefs]);
+  }, [net, currentSession, accounts]);
 
   function readFailed(message: string, error: unknown) {
     setData(null); setNetworkError(message);
@@ -667,7 +686,11 @@ export default function App() {
         // wallet is updated. Re-read the chooser without opening that vault.
         if (openingProfile.current) {
           const minutes = lockMinutesNow.current;
-          if (reason === "idle" && minutes !== "session") {
+          if (reason === "system") {
+            setSetupNotice(openingProfile.current === "upgrade"
+              ? "Profile upgrade closed because the device went to sleep or the screen locked. Select the profile to continue."
+              : "Profile setup closed because the device went to sleep or the screen locked. Please start again.");
+          } else if (reason === "idle" && minutes !== "session") {
             const period = LOCK_PERIOD_WORDS[minutes];
             setSetupNotice(openingProfile.current === "upgrade"
               ? `Profile upgrade closed after ${period} without input. Select the profile to continue.`
@@ -754,7 +777,12 @@ export default function App() {
   const listedAlerts = shownAlerts.filter(alert => state.profiles.some(wallet => wallet.id === alert.walletId));
 
   async function refreshData() {
-    await following.current?.refresh();
+    await following.current?.watch.refresh();
+  }
+  async function refreshSender() {
+    const target = following.current;
+    if (!target || target.net !== operationNet || !selected || !currentSession()) return;
+    await target.watch.refresh(selected.address);
   }
   function toggleSidebarLabels() { setNavHint(null); setSidebarLabels(!sidebarLabels); writePreference("sidebarLabels", !sidebarLabels); }
   function toggleDevMode() { setDevMode(!devMode); writePreference("devMode", !devMode); }
@@ -847,7 +875,11 @@ export default function App() {
     if (initial === "create" || initial === "import") { openCreateWallet(initial); return; }
     setAction({ kind: "setup", initial: net ? initial : "choose" });
   }
-  function openContact(contact?: Contact) { if (!net) { setToast("Connect to the network first"); return; } setAction({ kind: "contact", contact }); }
+  function openContact(contact?: Contact) {
+    if (!contact && contactLimit) return;
+    if (!net) { setToast("Connect to the network first"); return; }
+    setAction({ kind: "contact", contact });
+  }
 
   async function pinNewIdentity(served: string) {
     if (pinning) return;
@@ -915,6 +947,7 @@ export default function App() {
       if (change.kind === "saveContact") {
         const entry = change.contact;
         const previous = next.contacts.find(contact => contact.id === entry.id);
+        if (!previous && next.contacts.length >= MAX_PROFILE_CONTACTS) throw new Error(CONTACT_LIMIT_NOTICE);
         // Recheck after queued writes, using the resolved address rather than a typed name.
         if (previous?.address !== entry.address && next.contacts.some(contact =>
           contact.id !== entry.id && contact.address.toLowerCase() === entry.address.toLowerCase())) {
@@ -1117,7 +1150,8 @@ export default function App() {
       await changeProfilePassword(id, oldPassword, newPassword);
       notifyLock("Your profile password changed. Use the new password.");
     } catch (reason) {
-      const declined = reason instanceof PqError && ["WrongPassword", "InvalidPassword", "TooManyAttempts"].includes(reason.code);
+      // A locked vault refuses the change before writing any files.
+      const declined = reason instanceof PqError && ["WrongPassword", "InvalidPassword", "TooManyAttempts", "VaultLocked"].includes(reason.code);
       notifyLock(declined ? "Your profile password did not change." : "The password change could not be confirmed.");
       throw reason;
     }
@@ -1319,7 +1353,7 @@ export default function App() {
   const validatorProps = walletProps ?? (retained ? pageProps(retained, null) : null);
   const operationProps = operations && selected ? {
     operations, walletName: selected.name, canSign: selected.kind === "phrase", height: data?.height, privateMode: state.hideBalances,
-    onChanged: refreshData, onActivity: () => navigate("activity"),
+    onChanged: refreshSender, onActivity: () => navigate("activity"),
   } : null;
   const withoutWallets = state.profiles.length === 0;
   const renderSigningPrompt = (actionLabel: string) => (
@@ -1514,12 +1548,13 @@ export default function App() {
           </div>
           {page === "overview" && <HeadingNetworkButton devMode={devMode} current={activeProfile.network} name={chainName} onChoose={choice => setAction({ kind: "network", choice })} />}
           {page === "wallets" && !walletLimit && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}
-          {page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}
+          {page === "contacts" && !contactLimit && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}
           {page === "notifications" && !walletLimit && net && state.profiles.some(wallet => wallet.alerts) && <button className="button button-primary" onClick={() => setAction({ kind: "track" })}><Plus size={16} /> Track a wallet</button>}
         </div>}
         <VoteWarningBanner warnings={shownWarnings} />
         {walletLimit && !action && (page === "overview" || page === "wallets" || page === "walletDetail" || page === "notifications") &&
           <p className="flow-note" role="status">{WALLET_LIMIT_NOTICE}</p>}
+        {page === "contacts" && !action && contactLimit && <p className="flow-note" role="status">{CONTACT_LIMIT_NOTICE}</p>}
         {networkError && <IdentityBanner name={networkNoun(networkLabel)} error={networkError} recovery={recovery} change={identityChange} confirming={confirmingIdentity} onRetry={() => setRetry(value => value + 1)} onReview={() => { setPinNote(""); setConfirmingIdentity(true); }} onKeep={() => setConfirmingIdentity(false)}
           note={pinNote} busy={pinning} onPin={pinNewIdentity} />}
         {storageError && <div className="error-banner"><ShieldCheck size={18} />{storageError}</div>}
@@ -1549,7 +1584,7 @@ export default function App() {
           {(page === "wallets" || page === "walletDetail") && <Wallets key={selected?.id} tab={walletTab} onTab={setWalletTab} onSaveIcon={saveIcon("wallets")} detail={page === "walletDetail"} isValidator={isValidator} profileId={activeProfile.id} networkName={networkLabel} data={data} net={checkedNet} state={state} selected={selected} calendar={calendar} onSetup={openSetup} onSelect={openWallet} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => openDeletion({ kind: "deleteWallet", wallet })} onShowPhrase={wallet => setAction({ kind: "showPhrase", wallet })} onNavigate={navigate} onManageAsset={openAuthority}
             localUpdate={page === "walletDetail" && selected?.kind === "phrase" && !!selected.address &&
               <LocalWalletUpdate key={JSON.stringify([profileEpoch, selected.id, selected.address, selected.index])}
-                profileId={activeProfile.id} wallet={selected} needed={!!unlocked?.legacyPasswordWalletIds.includes(selected.id)}
+                profileId={activeProfile.id} wallet={selected} hidden={state.hideBalances} needed={!!unlocked?.legacyPasswordWalletIds.includes(selected.id)}
                 active={() => !!selectedUpdate(selected)} done={() => finishUpdate(selected)} />} />}
           {page === "assets" && (withoutWallets
             ? <EmptyWalletCard name={state.hideName ? null : state.profileName} copy={assetsCopy} notice={creationNotice} onCreate={() => openCreateWallet("create")} onImport={() => openCreateWallet("import")} onTrack={() => openSetup("watch")} />
@@ -1566,7 +1601,7 @@ export default function App() {
             ? renderSigningPrompt("send a transfer")
             : flowNet && operationProps
               ? <PqSendFlow key={walletViewKey} profileId={activeProfile.id} selected={selected}
-                  wallets={state.profiles} onFrom={id => openWallet(id, "send")} fromPending={persisting} contacts={state.contacts} privateMode={state.hideBalances} net={flowNet} setting={state.network} balance={data?.wallets.find(wallet => wallet.ref.id === selected.id)?.balance} height={data?.height} operations={operationProps.operations} signer={() => operationProps.operations.signingKey()} onAssets={() => navigate("assets")} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("walletDetail")} />
+                  wallets={state.profiles} onFrom={id => openWallet(id, "send")} fromPending={persisting} contacts={state.contacts} privateMode={state.hideBalances} net={flowNet} setting={state.network} balance={selectedView?.awaitingRefresh ? null : selectedView?.balance} height={data?.height} operations={operationProps.operations} signer={() => operationProps.operations.signingKey()} onAssets={() => navigate("assets")} onChanged={refreshSender} onActivity={() => navigate("activity")} onExit={() => navigate("walletDetail")} />
               : <SendOffline selected={selected} onSetup={openSetup} />)}
           {page === "burn" && (!selected || selected.kind !== "phrase"
             ? renderSigningPrompt(`burn ${ticker}`)
@@ -1598,7 +1633,9 @@ export default function App() {
           {((page === "validatorProfile" && !validatorProps) || (page === "validatorDashboard" && !walletProps)) && <WalletOffline>Connect to read validator details.</WalletOffline>}
           {page === "validatorProfile" && validatorProps && <ValidatorProfile key={flowScope} {...validatorProps} selected={selected} onOpenDashboard={() => navigate("validatorDashboard")}
             actions={operationProps ? { operations: operationProps.operations, account: operationProps.operations, canSign: operationProps.canSign, onVote: () => navigate("vote"), onActivity: operationProps.onActivity, onChanged: operationProps.onChanged } : undefined} />}
-          {page === "validatorDashboard" && walletProps && <ValidatorDashboard {...walletProps} selected={selected} onProfile={() => navigate("validatorProfile")} />}
+          {page === "validatorDashboard" && walletProps && <ValidatorDashboard {...walletProps} selected={selected}
+            initialSection={dashboardTab?.scope === walletViewKey ? dashboardTab.section : undefined}
+            onSection={section => setDashboardTab({ scope: walletViewKey, section })} onProfile={() => navigate("validatorProfile")} />}
           {page === "notifications" && <NotificationsPage net={net} wallets={state.profiles} alerts={listedAlerts} error={alertError} privacy={state.hideBalances}
             kindLabel={wallet => KIND_LABEL[wallet.kind]} onTrack={walletLimit ? undefined : () => setAction({ kind: "track" })} onSave={(id, alerts) => applyWalletChange({ kind: "setAlerts", id, alerts })} />}
           {page === "connection" && <ConnectionDetails snapshot={connection} network={networkLabel} calendar={calendar} />}
@@ -1814,8 +1851,8 @@ function WalletBalance({ value }: { value: string }) {
   return <em>{units ? <><b>{units}</b>{value.slice(units.length)}</> : value}</em>;
 }
 
-function LocalWalletUpdate({ profileId, wallet, needed, active, done }: {
-  profileId: string; wallet: Profile; needed: boolean; active: () => boolean; done: () => void;
+function LocalWalletUpdate({ profileId, wallet, hidden, needed, active, done }: {
+  profileId: string; wallet: Profile; hidden: boolean; needed: boolean; active: () => boolean; done: () => void;
 }) {
   const [step, setStep] = useState<"start" | "previous" | "done">("start");
   const [error, setError] = useState("");
@@ -1871,7 +1908,7 @@ function LocalWalletUpdate({ profileId, wallet, needed, active, done }: {
   }
   return <form className="flow-form" aria-label="Update this wallet" onSubmit={run} aria-busy={busy}>
     {step === "previous" && <>
-      <code className="address">{wallet.address}</code>
+      <code className="address">{hidden ? "••••••••••••" : wallet.address}</code>
       <label className="field"><span>Previous password of {wallet.name}</span>
         <input ref={input} type="password" autoComplete="off" disabled={busy} required />
         <small>Enter this wallet’s previous password once to update it to your profile password.</small>
@@ -1910,10 +1947,11 @@ function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, netwo
     if (id) {
       if (unreadable.has(id)) return "Not an address of this network";
       const row = accounts.get(id);
-      return row ? formatAmount(net, row.balance) : "No wallet balance";
+      return row?.awaitingRefresh ? "Updating…" : row ? formatAmount(net, row.balance) : "No wallet balance";
     }
     // The total counts the wallets from a recovery phrase only, as the Overview does: a tracked address is not the holder's money.
     const wallets = data.wallets.filter(wallet => held.has(wallet.ref.id));
+    if (wallets.some(wallet => wallet.awaitingRefresh)) return "Updating…";
     return wallets.length ? formatAmount(net, wallets.reduce((total, wallet) => total + wallet.balance, 0n)) : "No wallet balance";
   };
   const account = selected && accounts.get(selected.id);
@@ -2125,7 +2163,7 @@ function PersonalProfile({ state, onChange, onAppearance, onSwitchProfile }: {
     </div>
     {state.hideName ? <p className="profile-name-hidden">Turn off Hide name in the profile menu to edit your name.</p>
       : <form className="profile-edit" onSubmit={saveProfile}>
-      <label className="field"><span>Name</span><input maxLength={80} required value={profileDraft} onChange={event => setProfileDraft(event.target.value)} /></label>
+      <label className="field"><span>Name</span><input maxLength={80} required value={profileDraft} onChange={event => setProfileDraft(localNameInput(event.target.value))} /></label>
       <button className="button button-secondary" disabled={!profileDraft.trim() || profileDraft.trim() === state.profileName} type="submit">Save</button>
     </form>}
     <div className="personal-appearance">

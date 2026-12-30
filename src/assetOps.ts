@@ -404,7 +404,7 @@ export function soonestUnlock(release: (Pick<AssetRelease, 'epochUnix' | 'blockT
 }
 
 export const LOCK_CLOCK_ERROR = 'Could not verify the time. Check your device clock and network connection.';
-export const OLD_BLOCK_WARNING = 'The latest block is more than two minutes old. Check the opening time before signing.';
+export const OLD_BLOCK_WARNING = 'The latest block is more than two minutes old, or your device clock is ahead. Check both before signing.';
 
 /** An older block may reflect a pause in production. Never shift a chosen opening to compensate. */
 export async function readLockClock(reader: HeartwoodReader): Promise<'current' | 'old'> {
@@ -750,11 +750,13 @@ function accountKeyChange(holder: SelectedKey, action: 'add' | 'account' | 'seco
     requireMultisigAccount(current);
     const { state } = current.authentication;
     if (selected) checkFree(current, selected);
+    if (reviewed && (current.height < reviewed.height || current.nonce !== reviewed.nonce
+      || current.mempoolNonce !== reviewed.mempoolNonce
+      || JSON.stringify(current.authentication) !== JSON.stringify(reviewed.authentication))) {
+      throw new PreSignRefusal('The details changed after the preview.');
+    }
     if (!holder.isCurrent() || state === 'multisig' || (action === 'add' && state === 'key_and_second')
-      || (action === 'second' && state !== 'key_and_second')
-      || (reviewed && (current.height < reviewed.height || current.nonce !== reviewed.nonce
-        || current.mempoolNonce !== reviewed.mempoolNonce
-        || JSON.stringify(current.authentication) !== JSON.stringify(reviewed.authentication)))) {
+      || (action === 'second' && state !== 'key_and_second')) {
       throw new PreSignRefusal('This wallet’s key could not be checked.');
     }
     reviewed ??= current;

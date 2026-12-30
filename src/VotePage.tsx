@@ -19,9 +19,19 @@ type VotePageProps = Omit<OperationScreenProps, "onExit"> & {
 type Options = Awaited<ReturnType<OperationScreenProps["operations"]["votingOptions"]>>;
 type Action = "vote" | "withdraw" | null;
 
-// Only a local wallet label may preserve an emoji presentation selector on a pictograph.
+// Only local labels preserve complete keycaps, pictograph selectors and recognized joins.
+const localEmoji = (() => {
+  const presentation = /[0-9#*]\uFE0F\u20E3|(?=\p{Emoji})\p{Extended_Pictographic}\uFE0F/u;
+  try {
+    return new RegExp(String.raw`(\p{RGI_Emoji_ZWJ_Sequence}|${presentation.source})`, "v");
+  } catch {
+    // Older webviews cannot verify joined sequences. Keep their joiners visible.
+    return new RegExp(`(${presentation.source})`, "u");
+  }
+})();
+
 function localWalletLabel(name: string) {
-  return name.split(/((?=\p{Emoji})\p{Extended_Pictographic}\uFE0F)/u)
+  return name.split(localEmoji)
     .map((part, index) => index % 2 === 1 ? part : safeText(part)).join("");
 }
 
@@ -170,8 +180,8 @@ function VoteFlow(props: VotePageProps & {
   const page = (blocked: boolean) => <div className="vt-page">
     <dl className="validator-metrics vt-summary">
       <div><dt>Voting balance</dt>
-        <dd title={!wallet?.hideBalances && view && wallet ? formatAmount(wallet.net, view.balance) : undefined}>
-          {wallet?.hideBalances ? "••••" : wallet && view && identity.canVote
+        <dd title={!wallet?.hideBalances && view && !view.awaitingRefresh && wallet ? formatAmount(wallet.net, view.balance) : undefined}>
+          {wallet?.hideBalances ? "••••" : view?.awaitingRefresh ? "Updating…" : wallet && view && identity.canVote
             ? Amount.format(view.balance, wallet.net.token.decimals, { maxFraction: 2, grouping: true }) : "—"}
           {" "}<small>{props.operations.ticker}</small>
         </dd>

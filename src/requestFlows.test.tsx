@@ -451,6 +451,43 @@ test("a hash lock explains invalid expiry input without changing it or preparing
   expect(command).not.toHaveBeenCalled();
 });
 
+test.each(["hash", "time", "offer", "share"] as const)("a later block restores missed settings for %s", async kind => {
+  const reader = lockReader([], {}, 40, {
+    blockTime: 9, "htlc.minLockBlocks": 900,
+    "dynamicFees.minFee": "31250000000000", "dynamicFees.addonBytes": { shareDeclare: 800_000 },
+  });
+  const post = reader.post;
+  let editing = kind === "share";
+  let lookups = 0;
+  reader.post = async (base, route, body) => {
+    if (editing && route === "/network/configuration" && ++lookups <= 2) throw new Error("offline");
+    return post(base, route, body);
+  };
+  const { props, command } = account({}, { reader });
+  const Page = kind === "offer" ? SwapPage : kind === "share" ? ShareDeclareFlow : LocksPage;
+  const view = (height: bigint) => <Page {...props} height={height} />;
+  const name = kind === "hash" ? "Lock with a hash" : kind === "time" ? "Lock until a time" : "Make an offer";
+  vi.useFakeTimers();
+  try {
+    const page = render(view(40n));
+    await act(async () => {});
+    editing = true;
+    if (kind !== "share") await act(async () => { fireEvent.click(screen.getByRole("button", { name })); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(lookups).toBe(2);
+    await act(async () => { page.rerender(view(41n)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(lookups).toBe(3);
+    if (kind === "hash") expect(screen.getByText(/Earliest expiry: block 942/)).toBeTruthy();
+    if (kind === "time") expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    if (kind === "offer") expect(screen.getByText(/A block takes 9 seconds/)).toBeTruthy();
+    if (kind === "share") expect(screen.getByText(/declaration surcharge of 25 ROOT/)).toBeTruthy();
+    await act(async () => { page.rerender(view(42n)); });
+    expect(lookups).toBe(3);
+    expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+  } finally { vi.useRealTimers(); }
+});
+
 test.each(["hash", "offer"] as const)("settings retry restores the missing %s hint", async kind => {
   const reader = lockReader([], {}, 40, { blockTime: 9, "htlc.minLockBlocks": 900 });
   const original = reader.post;
@@ -490,6 +527,95 @@ test("hash lock expiry hint includes the next block and tracks changes to the ti
   view.rerender(<LocksPage {...props} height={undefined} />);
   expect(screen.queryByText(/Earliest expiry:/)).toBeNull();
   expect(screen.getByText(/Choose a block well in the future/)).toBeTruthy();
+});
+
+test.each(["Lock until a time", "Lock with a hash", "Make an offer"])(
+  "%s finishes a slow asset read across blocks", async action => {
+    const pending: ((rows: typeof GOLD[]) => void)[] = [];
+    const assetBalances = vi.fn(() => new Promise<typeof GOLD[]>(resolve => pending.push(resolve)));
+    const { props } = account({}, { reader: { ...lockReader([]), assetBalances } });
+    const Page = action === "Make an offer" ? SwapPage : LocksPage;
+    const view = render(<Page {...props} />);
+    fireEvent.click(await screen.findByRole("button", { name: action }));
+    const select = screen.getByLabelText<HTMLSelectElement>(action === "Make an offer" ? "You give" : "Asset");
+    view.rerender(<Page {...props} height={41n} />);
+    view.rerender(<Page {...props} height={42n} />);
+    expect(assetBalances).toHaveBeenCalledTimes(1);
+    await act(async () => pending.shift()!([GOLD]));
+    expect(within(select).getByRole("option", { name: /GOLD/ })).toBeTruthy();
+    expect(assetBalances).toHaveBeenCalledTimes(2);
+    await act(async () => pending.shift()!([]));
+    expect(within(select).queryByRole("option", { name: /GOLD/ })).toBeNull();
+  },
+);
+
+test("asset details finish a slow read and drop a late reply for a different selection", async () => {
+  const pending: (() => void)[] = [];
+  const reader = {
+    networkName: "devnet", target: { relay: "relay" }, configuration: async () => undefined,
+    post: async () => {
+      await new Promise<void>(resolve => pending.push(resolve));
+      return { asset: { currency: { symbol: GOLD.symbol, decimals: 2, metadata: { asset_id: GOLD.id } },
+        name: "Gold", supply: "1000", authorities: { asset: { holder: FUNDED_ADDRESS, pending: null } },
+        metadata: null, created: { creator: FUNDED_ADDRESS } } };
+    },
+  };
+  const { props } = account({}, { reader });
+  const view = render(<ManageAsset {...props} id={GOLD.id} />);
+  const control = () => screen.queryByRole("button", { name: "Change the document" });
+  await waitFor(() => expect(pending).toHaveLength(1));
+  view.rerender(<ManageAsset {...props} id={GOLD.id} height={41n} />);
+  await act(async () => pending.shift()!());
+  expect(control()).toBeTruthy();
+  await waitFor(() => expect(pending).toHaveLength(1));
+  view.rerender(<ManageAsset {...props} id={"b".repeat(64)} height={41n} />);
+  expect(control()).toBeNull();
+  await act(async () => pending.shift()!());
+  expect(control()).toBeNull();
+});
+
+test("a failed refresh keeps the open document form only for the same asset", async () => {
+  const post = vi.fn().mockResolvedValueOnce({ asset: {
+    currency: { symbol: GOLD.symbol, decimals: 2, metadata: { asset_id: GOLD.id } },
+    name: "Gold", supply: "1000", authorities: { asset: { holder: FUNDED_ADDRESS, pending: null } },
+    metadata: null, created: { creator: FUNDED_ADDRESS },
+  } }).mockRejectedValue(new Error("offline"));
+  const { props, command } = account({}, { reader: {
+    networkName: "devnet", target: { relay: "relay" }, configuration: async () => undefined, post,
+  } });
+  const view = render(<ManageAsset {...props} id={GOLD.id} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Change the document" }));
+  const field = screen.getByLabelText<HTMLInputElement>("Document address");
+  fireEvent.change(field, { target: { value: "draft" } });
+  await act(async () => view.rerender(<ManageAsset {...props} id={GOLD.id} height={41n} />));
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(screen.getByLabelText<HTMLInputElement>("Document address").value).toBe("draft");
+  await act(async () => view.rerender(<ManageAsset {...props} id={"b".repeat(64)} height={41n} />));
+  expect(screen.queryByLabelText("Document address")).toBeNull();
+  expect(command).not.toHaveBeenCalled();
+});
+
+test("multisig choices finish a slow read while new blocks arrive", async () => {
+  let hold = false;
+  const pending: (() => void)[] = [];
+  const reader = { networkName: "devnet", target: { relay: "relay" }, post: async () => {
+    if (hold) await new Promise<void>(resolve => pending.push(resolve));
+    return { address: FUNDED_ADDRESS, nonce: "0", mempool_nonce: "0", block_identifier: { index: 40 }, authentication: { state: "none" } };
+  } };
+  const wallet = { id: "peer", name: "Peer", address: "other" };
+  const { props, command } = account({}, { reader, peers: [{ wallet, open: false }] });
+  const view = render(<AccountKeysPage {...props} />);
+  const choose = await screen.findByRole("button", { name: "Make this account multisig" });
+  hold = true;
+  fireEvent.click(choose);
+  await waitFor(() => expect(pending).toHaveLength(1));
+  view.rerender(<AccountKeysPage {...props} height={41n} />);
+  view.rerender(<AccountKeysPage {...props} height={42n} />);
+  await act(async () => pending.shift()!());
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Member Peer" }).disabled).toBe(true);
+  expect(pending).toHaveLength(1);
+  await act(async () => pending.shift()!());
+  expect(command).not.toHaveBeenCalled();
 });
 
 async function fillAssetForm(flow: "time" | "hash" | "offer") {
@@ -871,6 +997,26 @@ test.each(["recover", "fail twice", "manual", "leave"] as const)("time lock sett
   } finally { vi.useRealTimers(); }
 });
 
+test("a fast device clock leaves the selected time intact without preparing a lock", async () => {
+  const reader = lockReader([], {}, 40, { blockTime: 8 });
+  const status = reader.status;
+  reader.status = async () => ({ ...await status(), timestampMs: Date.now() - 3_600_000 });
+  const { props, command } = account({}, { reader });
+  render(<LocksPage {...props} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Lock until a time" }));
+  await screen.findByText(/latest block is more than two minutes old/i);
+  fireEvent.change(screen.getByLabelText("Recipient address"), { target: { value: FUNDED_ADDRESS } });
+  fireEvent.change(screen.getByLabelText("Amount in ROOT"), { target: { value: "1" } });
+  fireEvent.click(screen.getByRole("button", { name: "UTC" }));
+  const input = screen.getByLabelText<HTMLInputElement>("Opens at (UTC)");
+  const when = new Date(Date.now() - 1_200_000).toISOString().slice(0, 16);
+  fireEvent.change(input, { target: { value: when } });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await screen.findByText("This time has passed on your device clock. Check your clock and choose a future time.", { exact: false });
+  expect(input.value).toBe(when);
+  expect(command).not.toHaveBeenCalledWith("id_draft_time_lock_transfer", expect.anything());
+});
+
 test.each(["ahead", "unavailable", "missing interval", "old"] as const)("time lock form preserves the chosen time while checking the block (%s)", async state => {
   const milestone = { blockTime: state === "missing interval" ? 0 : 8 };
   const reader = lockReader([], {}, 40, milestone);
@@ -884,7 +1030,7 @@ test.each(["ahead", "unavailable", "missing interval", "old"] as const)("time lo
   render(<LocksPage {...props} />);
   fireEvent.click(await screen.findByRole("button", { name: "Lock until a time" }));
   const error = "Could not verify the time. Check your device clock and network connection.";
-  const warning = "The latest block is more than two minutes old. Check the opening time before signing.";
+  const warning = "The latest block is more than two minutes old, or your device clock is ahead. Check both before signing.";
   const notice = await screen.findByText(state === "old" ? warning : error, { exact: false });
   expect(notice.closest(state === "old" ? '[role="status"]' : '[role="alert"]')).toBeTruthy();
   const review = screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" });
@@ -1872,9 +2018,10 @@ async function chooseKey(change: typeof KEY_CHANGE_CASES[number], shownId = hold
   const authentication = target === "second"
     ? { state: "key_and_second", key_id: "bb".repeat(32), second_key_id: "cc".repeat(32) }
     : { state: "key", key_id: "bb".repeat(32) };
-  const reader = { networkName: "devnet", target: { relay: "relay" }, post: async () => ({
+  const record = {
     address: FUNDED_ADDRESS, nonce: "3", mempool_nonce: "3", block_identifier: { index: 40 }, authentication,
-  }) };
+  };
+  const reader = { networkName: "devnet", target: { relay: "relay" }, post: async () => record };
   const wallet = { id: "w2", name: "Key holder", address: held.address, publicKey: savedKey ?? undefined };
   const { props, command } = account({ kind, operation }, { reader, peers: [{ wallet, open: true }] });
   const open = vi.spyOn(keys, "pqKeyFor").mockImplementation(id => id === wallet.id ? opened : undefined);
@@ -1889,8 +2036,26 @@ async function chooseKey(change: typeof KEY_CHANGE_CASES[number], shownId = hold
   fireEvent.change(screen.getByLabelText(/Wallet that holds/), { target: { value: wallet.id } });
   fireEvent.click(screen.getByRole("checkbox", { name: /I understand/ }));
   const review = () => fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
-  return { command, review, open, wallet, rerender, props, authentication };
+  return { command, review, open, wallet, rerender, props, authentication, record };
 }
+
+test.each([
+  [0, "authentication"], [1, "authentication"], [2, "authentication"],
+  [1, "nonce"], [1, "pending"], [1, "height"],
+] as const)("a changed account is distinct from an unreadable key for action %i and %s", async (index, field) => {
+  const { command, review, record } = await chooseKey(KEY_CHANGE_CASES[index]);
+  review();
+  const sign = await screen.findByRole("button", { name: "Sign and send" });
+  if (field === "authentication") record.authentication.key_id = "dd".repeat(32);
+  if (field === "nonce") record.nonce = record.mempool_nonce = "4";
+  if (field === "pending") record.mempool_nonce = "4";
+  if (field === "height") record.block_identifier.index = 39;
+  fireEvent.click(sign);
+  const message = (await screen.findByRole("alert")).textContent;
+  expect(message).toContain("The details changed after the preview.");
+  expect(message).not.toContain("This wallet’s key could not be checked.");
+  expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+});
 
 test.each([
   [0, "key_id", false], [1, "key_id", false], [1, "second_key_id", false],
@@ -1920,7 +2085,12 @@ test.each(["missing", "changed", "incomplete", "released"] as const)("occupied s
   if (condition === "incomplete") Object.assign(authentication, { state: "key_and_second" });
   if (condition === "released") open.mockReturnValue(undefined);
   fireEvent.click(sign);
-  expect((await screen.findByRole("alert")).textContent).toMatch(/key|signing|review/i);
+  const message = (await screen.findByRole("alert")).textContent;
+  if (condition === "changed") expect(message).toContain("The details changed after the preview.");
+  else {
+    expect(message).not.toContain("The details changed after the preview.");
+    expect(message).toMatch(/key|signing|review/i);
+  }
   expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
 });
 
@@ -2081,6 +2251,17 @@ test("missing signing members receive key guidance only for the matching refusal
   expect(command).not.toHaveBeenCalled();
 });
 
+test("Account keys wraps a long wallet name beside its unlock button", async () => {
+  const name = "W".repeat(80);
+  const peer = { id: "peer", kind: "phrase", name, address: "other" };
+  const { props, command } = account({}, { peers: [{ wallet: peer, open: false }] });
+  render(<AccountKeysPage {...props} />);
+  const button = screen.getByRole("button", { name: "Unlock " + name });
+  const label = within(button.closest("li")!).getByText(name);
+  expect(declared(loadSheet("wallet-operations.css"), label, "overflow-wrap")).toContain("anywhere");
+  expect(command).not.toHaveBeenCalled();
+});
+
 test("Account keys directs only the affected peer to the local wallet update", async () => {
   const reader = { networkName: "devnet", target: { relay: "relay" }, post: async () => ({
     address: FUNDED_ADDRESS, nonce: "0", mempool_nonce: "0", block_identifier: { index: 40 }, authentication: { state: "none" },
@@ -2099,7 +2280,7 @@ test("Account keys directs only the affected peer to the local wallet update", a
   );
   expect(row("Third").queryByRole("alert")).toBeNull();
   fireEvent.click(row("Third").getByRole("button"));
-  expect((await row("Third").findByRole("alert")).textContent).toBe("The saved keystore file for this wallet could not be found.");
+  expect((await row("Third").findByRole("alert")).textContent).toBe(keys.toPqError({ code: "KeystoreMissing" }).message);
   expect(attempt).toHaveBeenCalledTimes(2);
   expect(view.container.querySelector('input[type="password"]')).toBeNull();
   expect(command).not.toHaveBeenCalled();
@@ -2354,6 +2535,33 @@ test.each(["standard", "testnet", "changed", "fractional", "zero", "missing", "m
     expect(command.mock.calls.map(([name]) => name)).not.toContain("id_draft_sign");
   },
 );
+
+test("the voter share uses the entire pasted percentage before review", async () => {
+  const { props, command } = account({ kind: "share-declare", operation: { shareBasisPoints: 2475, intervalDays: 7, payout: FUNDED_ADDRESS } });
+  render(<ShareDeclareFlow {...props} />);
+  const field = screen.getByLabelText<HTMLInputElement>("Share for voters (percent)");
+  const review = screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" });
+  const paste = (text: string) => {
+    field.select();
+    fireEvent.paste(field, { clipboardData: { getData: () => text } });
+  };
+  paste("  24.75  ");
+  expect(field.value).toBe("24.75");
+  paste("100.001");
+  expect(field.value).toBe("");
+  expect(field.getAttribute("aria-invalid")).toBe("true");
+  expect(screen.getByText("The pasted value is too long. Check the full value.")).toBeTruthy();
+  expect(review.disabled).toBe(true);
+  paste("2\n5");
+  fireEvent.click(review);
+  await screen.findByRole("alert");
+  expect(command).not.toHaveBeenCalledWith("id_draft_share_declare", expect.anything());
+  paste("  24.75  ");
+  fireEvent.click(review);
+  await screen.findByRole("button", { name: "Sign and send" });
+  expect(command).toHaveBeenCalledWith("id_draft_share_declare", expect.objectContaining({ shareBasisPoints: 2475 }));
+  expect(within(screen.getByLabelText("What you sign")).getByText("Share for voters").nextElementSibling?.textContent).toContain("24.75 percent");
+});
 
 test("a validator key change and the reward share are desktop pages with their own refusals", async () => {
   const { props, command } = account({ kind: "share-declare", operation: { shareBasisPoints: 2550, intervalDays: 7, payout: FUNDED_ADDRESS } });

@@ -39,6 +39,7 @@ export type ValidatorActionsProps = {
   /** The names of the validators the wallet has listed. */
   takenNames: ReadonlySet<string>;
   balance: bigint | null;
+  balancePending?: boolean;
   hideBalances?: boolean;
   height?: bigint;
   onVote: () => void;
@@ -86,6 +87,7 @@ function WalletValidatorActions(props: ValidatorActionsProps) {
     if (error) return <><p role="alert">{error}</p><button className="button button-secondary" onClick={retry}>Try again</button></>;
     if (!value) return <p role="status">Reading from the network…</p>;
     if (!value.validator) {
+      if (props.balancePending) return <p role="status">Updating…</p>;
       const blocker = registrationBlocker({ canSign: props.canSign, heldName: value.name, everValidator: value.validator, takenNames: props.takenNames, hasVote: value.vote.length > 0, balance: props.balance }, props.operations.ticker);
       return <>
         <dl className="validator-setup">

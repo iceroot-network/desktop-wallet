@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } fro
 import type { Network, ValidatorInactivity } from "./chainTypes";
 import { formatCalendarTime, type CalendarMode } from "./calendar";
 import { errorText } from "./network";
-import { ChainError } from "./shared/wallet-ops/heartwood";
+import { ChainError } from "./heartwood";
 import { blocksBehind } from "./validatorFigures";
 import { isBusy, isNotFound, type ReadQueue, type Stamp } from "./validatorReads";
 import { formatAmount } from "./walletData";
@@ -51,8 +51,12 @@ export const STALE_READ = "Showing the last successful read. This information ma
 /** Only a temporary failure can leave the last display in place. An invalid response clears it. */
 export function temporaryReadFailure(error: unknown): boolean {
   if (!(error instanceof ChainError) || isNotFound(error) || error.details["cancelled"]) return false;
-  if (error.code === "unavailable") return error.details["status"] === undefined && error.details["what"] === undefined;
-  return error.code === "refused" && isBusy(error);
+  if (error.details["what"] !== undefined) return false;
+  if (error.code === "rate-limited") return true;
+  if (error.code !== "unavailable" && error.code !== "refused") return false;
+  const status = error.details["status"];
+  if (status === undefined) return error.code === "unavailable";
+  return isBusy(error) || status === 500 || status === 502 || status === 504;
 }
 
 /** The words of a failed read. A busy indexer is named as such; an unknown validator says so. */

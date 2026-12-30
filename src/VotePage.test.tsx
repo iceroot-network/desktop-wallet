@@ -27,14 +27,31 @@ describe("voting wallet labels", () => {
   const direction = "\\u{202E}";
   const selector = "\\u{FE0F}";
   const space = "\\u{0020}";
+  const joiner = String.fromCodePoint(0x200d);
+  const worker = String.fromCodePoint(0x1f469, 0x200d, 0x1f4bb);
+  const family = String.fromCodePoint(0x1f468, 0x200d, 0x1f469, 0x200d, 0x1f467);
+  const heart = String.fromCodePoint(0x2764, 0xfe0f, 0x200d, 0x1f525);
+  const keycap = String.fromCodePoint(0x31, 0xfe0f, 0x20e3);
+  const escapedJoiner = "\\u{200D}";
 
-  test("non-local text still escapes the emoji selector", () => {
+  test("non-local text still escapes selectors and joiners", () => {
     expect(safeText(sun)).toBe("\u2600" + selector);
+    expect(safeText(worker)).toBe(worker.replace(joiner, escapedJoiner));
+    expect(safeText(keycap)).toBe(keycap.replace("\ufe0f", selector));
   });
 
   for (const canSign of [true, false]) {
     test.each([
       ["emoji presentation", sun, sun],
+      ["joined profession", worker, worker],
+      ["family with two joiners", family, family],
+      ["joined heart", heart, heart],
+      ["keycap", keycap, keycap],
+      ["incomplete keycap", "1\ufe0f", "1" + selector],
+      ["joiner between letters", "A" + joiner + "B", "A" + escapedJoiner + "B"],
+      ["unknown join between pictographs", sun + joiner + sun, sun + escapedJoiner + sun],
+      ["stray joiner after an emoji", worker + joiner, worker + escapedJoiner],
+      ["adjacent emoji and direction override", heart + keycap + "\u202e", heart + keycap + direction],
       ["direction override", "Savings\u202e", "Savings" + direction],
       ["selector after a letter", "A\ufe0f", "A" + selector],
       ["consecutive spaces", "A  B", "A" + space + space + "B"],
@@ -613,6 +630,23 @@ async function votingWallet() {
   })].map((candidate, i) => ({ ...read.validators[0], ...candidate, rank: i + 1 }));
   return { net, data: { ...read, validators }, selectedWalletId: "", onSelectWallet: () => {} };
 }
+
+test("a payment refresh also withholds the voting balance and its title", async () => {
+  const wallet = await votingWallet();
+  const ref = { id: "waiting", name: "Sample", address: addressFor("waiting") };
+  const data = await loadWalletData(wallet.net, [ref]);
+  const { props } = testOperationScreen({});
+  props.operations.votingOptions.mockResolvedValue(options);
+  const page = (waiting: boolean) => <VotePage {...props} canSign wallet={{ ...wallet,
+    selectedWalletId: ref.id, data: { ...data, wallets: [{ ...data.wallets[0], awaitingRefresh: waiting ? true : undefined }] },
+  }} />;
+  const view = render(page(true));
+  const balance = (await screen.findByText("Voting balance")).nextElementSibling!;
+  expect(balance.hasAttribute("title")).toBe(false);
+  expect(balance.textContent).toContain("Updating…");
+  view.rerender(page(false));
+  expect(balance.hasAttribute("title")).toBe(true);
+});
 
 test.each([true, false])("voting filters by registration and resignation without offering standby when canSign is %s", async canSign => {
   const wallet = await votingWallet();

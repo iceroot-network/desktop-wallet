@@ -122,7 +122,10 @@ export function DeleteWalletFlow({ profileId, wallet, wallets = [wallet], kindLa
   }, [review, wallet, wallets]);
 
   const phrase = wallet.kind === "phrase";
-  const keyNotice = phrase && <p className="flow-note">Other accounts may also rely on this wallet’s key. Keep its recovery phrase before deleting it.</p>;
+  const keyNotice = phrase && <>
+    <p className="flow-note">Other accounts may also rely on this wallet’s key. Keep its recovery phrase before deleting it.</p>
+    <p className="flow-note">If another wallet’s key signs for this account, keep that wallet’s recovery phrase too.</p>
+  </>;
   const warning = useRemovalWarning(profileId, phrase && step !== 2 ? [wallet.id] : []);
   const needsPassword = phrase && onVerifyPassword !== undefined;
   const offered = phrase && phraseOffered && !keystoreGone;
@@ -230,7 +233,10 @@ export function DeleteAllWalletsFlow({ profileId, profileName, wallets, kindLabe
   const matches = typed.trim() === "DELETE ALL";
   const needsPassword = step === 1 && onVerifyPassword !== undefined;
   const count = (kind: WalletReference["kind"]) => shown.filter(wallet => wallet.kind === kind).length;
-  const keyNotice = count("phrase") > 0 && <p className="flow-note">Other accounts may also rely on these wallets’ keys. Keep their recovery phrases before deleting them.</p>;
+  const keyNotice = count("phrase") > 0 && <>
+    <p className="flow-note">Other accounts may also rely on these wallets’ keys. Keep their recovery phrases before deleting them.</p>
+    <p className="flow-note">If another wallet’s key signs for any of these accounts, keep that wallet’s recovery phrase too.</p>
+  </>;
   const unsavedPhrase = outcome ? outcome.unsaved.filter(id => byId.get(id)?.kind === "phrase") : [];
   const notDeleted = outcome ? [...outcome.unsaved.filter(id => !unsavedPhrase.includes(id)), ...outcome.kept] : [];
   const reason = outcome?.keystoreError ? errorText(outcome.keystoreError.reason, DELETION_FALLBACK) : outcome?.metadataError ? saveFailure(outcome.metadataError.reason) : "";

@@ -21,7 +21,7 @@ import "./create-wallet.css";
 
 /** Only the profile save can identify a duplicate. A storage error may still be retried. */
 export class DuplicateWalletError extends Error {
-  constructor(readonly extraFile: boolean, tracked: boolean) {
+  constructor(readonly extraFile: boolean, readonly tracked: boolean) {
     super(tracked
       ? "This profile already tracks this address. To import it, remove the tracked wallet first, then import the recovery phrase again."
       : "This address is already a wallet of this profile.");
@@ -292,6 +292,9 @@ export function CreateWalletFlow({
     } catch (reason) {
       let message = errorText(reason, "Could not save the wallet");
       if (reason instanceof DuplicateWalletError) {
+        if (mode === "import" && !reason.tracked) {
+          message = `${reason.message} If you started removing this wallet, finish removal before importing it again.`;
+        }
         // The flow owns disposal, including when it closes during the profile save.
         sealedRef.current = null;
         if (reason.extraFile) {

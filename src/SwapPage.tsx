@@ -28,7 +28,7 @@ type View = "connect" | "home" | "make" | "take";
 
 export function SwapPage(props: DataProps) {
   const [view, setView] = useState<View>("home");
-  const { release } = useRelease(props.operations);
+  const { release } = useRelease(props.operations, props.height);
   const data = { ...props, onExit: () => setView("home") };
   if (release && !release.swaps) return <Unavailable title="Swap" what="swaps" onExit={props.onExit} />;
   if (view === "connect" || view === "make") {
@@ -96,7 +96,7 @@ function MakeOffer(props: DataProps) {
   const { operations } = props;
   const wallet = operations.wallet();
   const { assets, asset: give, selectAsset, error } = useHeldAssets(props);
-  const { release } = useRelease(operations);
+  const { release } = useRelease(operations, props.height);
   const [giveAmount, setGiveAmount] = useState("");
   const wanted = useAssetChoice(assets.filter(item => item.id !== give.id));
   const wantPick = wanted.picked?.id ?? OTHER;

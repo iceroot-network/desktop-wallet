@@ -92,6 +92,6 @@ export function ValidatorProfile(props: ValidatorProfileProps) {
   </section>}
   {actions && selected && (view || !data) && <ValidatorActions key={selected.id} {...actions} walletName={selected.name} address={selected.address}
     status={own?.status} connectionPending={!data} directoryUnavailable={!data || data.directoryUnavailable} takenNames={new Set(data?.validators.map(validator => validator.name))}
-    balance={view?.balance ?? null} hideBalances={!data || props.hideBalances} height={data?.height} />}
+    balancePending={view?.awaitingRefresh} balance={view?.awaitingRefresh ? null : view?.balance ?? null} hideBalances={!data || props.hideBalances} height={data?.height} />}
   </div>;
 }

@@ -189,7 +189,7 @@ function RotateFlow({ target, ...props }: DataProps & { target: "account" | "sec
 function MultisigFlow(props: DataProps) {
   const reasonId = useId();
   const self = props.operations.wallet();
-  const { data, error } = useChain(props.operations, [self.address, props.height, props.revision], async reader => {
+  const { data, error } = useChain(props, [], async reader => {
     const account = await readAccountRecord(reader, self.address);
     requireMultisigAccount(account);
     const candidates = await Promise.all(props.operations.peers().map(async ({ wallet }) => {
@@ -203,7 +203,7 @@ function MultisigFlow(props: DataProps) {
       return { wallet, publicKey, keyId, reason };
     }));
     return { source: props.operations, address: self.address, candidates };
-  }, "The account keys could not be read.");
+  }, "The account keys could not be read.", { keepOnError: true });
   const [picked, setPicked] = useState<readonly string[]>([]);
   const [threshold, setThreshold] = useState(2);
   const [understood, setUnderstood] = useState(false);

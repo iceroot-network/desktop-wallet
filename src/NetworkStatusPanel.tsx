@@ -75,7 +75,10 @@ export function NetworkStatusPanel({ net, height, calendar = "iso" }: { net: Net
   const finalizedHeight = latest.finalizedHeight;
   const reliable = sameChain(latest, state) && !failed.relay
     && (finalizedHeight === null ? state.status.finalizedHeight === null : finalizedHeight <= latest.height);
-  const matching = reliable && read?.height === height && status && indexer && blocks
+  // A newer request leaves the previous result intact until all three answers settle.
+  // Do not borrow a label across a height rollback or an incomplete result.
+  const updating = read !== null && read.height < height;
+  const matching = reliable && (read?.height === height || updating) && status && indexer && blocks
     && !failed.indexer && !failed.blocks && sameChain(indexer, state) && matchesRelay(blocks, status, indexer);
   const label = (block: BlockSummary) => {
     if (block.finalized !== null) return finalityWord(block.finalized);
@@ -84,6 +87,7 @@ export function NetworkStatusPanel({ net, height, calendar = "iso" }: { net: Net
   };
   return <section className="panel" aria-label="Network status">
     <div className="panel-head"><h2>Network</h2></div>
+    {updating && <p className="flow-note" role="status">Updating…</p>}
     <dl className="tx-facts">
       <div><dt>Name</dt><dd>{state.config.name}</dd></div>
       <div><dt>Chain id</dt><dd>{state.config.chainId}</dd></div>

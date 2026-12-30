@@ -184,6 +184,31 @@ function sendProps() {
   };
 }
 
+test("the Send asset hint finishes a slow read and ignores an earlier sender", async () => {
+  const props = sendProps();
+  const asset = { id: "a".repeat(64), symbol: "GOLD", decimals: 2, balance: 1n };
+  const pending: ((items: typeof asset[]) => void)[] = [];
+  const read = vi.fn(() => new Promise<typeof asset[]>(resolve => pending.push(resolve)));
+  const operations = { ...props.operations, assetBalances: read };
+  const form = (height: bigint, selected = WALLET) =>
+    <PqSendFlow {...props} height={height} selected={selected} operations={operations} onAssets={() => {}} />;
+  const hint = () => screen.queryByRole("button", { name: "Send from Assets" });
+  const view = render(form(1n));
+  view.rerender(form(2n));
+  view.rerender(form(3n));
+  expect(read).toHaveBeenCalledTimes(1);
+  await act(async () => pending.shift()!([asset]));
+  expect(hint()).toBeTruthy();
+  expect(read).toHaveBeenCalledTimes(2);
+  view.rerender(form(3n, SECOND_WALLET));
+  expect(hint()).toBeNull();
+  await act(async () => pending.shift()!([asset]));
+  expect(hint()).toBeNull();
+  await act(async () => pending.shift()!([]));
+  expect(hint()).toBeNull();
+  expect(named("id_draft_transfer")).toHaveLength(0);
+});
+
 test.each([false, true])("repeated wallet labels use full profile positions for Send (%s)", privateMode => {
   const props = sendProps();
   const wallets = [WALLET, WATCH, SECOND_WALLET].map(wallet => ({ ...wallet, name: "Studio" }));
@@ -516,6 +541,26 @@ test("a computed amount belongs to its sender and a manual amount cancels Max", 
   expect(within(await findReview()).getByText(/2 ROOT · 2000000000000000000 base units/)).toBeTruthy();
   // Two Max quotes and a fresh check for the typed amount.
   expect(props.operations.balance).toHaveBeenCalledTimes(3);
+});
+
+test.each([true, false])("the current sender as a recipient keeps its wallet identity (contact %s)", saved => {
+  const alias = { ...CONTACT, address: WALLET.address };
+  const props = { ...sendProps(), wallets: [WALLET, SECOND_WALLET], contacts: saved ? [alias] : [], privateMode: false };
+  const view = render(<PqSendFlow {...props} />);
+  fill(WALLET.address, "1");
+  const hint = () => document.querySelector(".send-contact");
+  expect(hint()?.textContent).toContain("My wallet " + WALLET.name);
+  expect(hint()?.textContent).not.toContain("Saved as");
+  expect(screen.getByLabelText<HTMLInputElement>("Recipient address").value).toBe(WALLET.address);
+  fireEvent.click(screen.getByRole("button", { name: "Choose from contacts and wallets" }));
+  const choices = within(screen.getByRole("group", { name: "My wallets" })).getAllByRole("button");
+  expect(choices).toHaveLength(1);
+  expect(choices[0]?.textContent).toContain(SECOND_WALLET.name);
+  fireEvent.keyDown(screen.getByLabelText("Recipient address"), { key: "Escape" });
+  expect(hint()?.textContent).toContain("My wallet");
+  view.rerender(<PqSendFlow {...props} privateMode />);
+  expect(hint()).toBeNull();
+  expect(named("id_draft_transfer")).toHaveLength(0);
 });
 
 test.each([["My wallet", SECOND_WALLET], ["Tracked wallet", WATCH]] as const)(
@@ -1139,6 +1184,17 @@ test("the details survive the page going away and coming back, and end with the 
   expect(savedSendForm("other-profile", WALLET.id, SETTING)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /Cancel/ }));
   expect(savedSendForm("profile", WALLET.id, SETTING)).toBeNull();
+});
+
+test("a payment refresh withholds the balance and block on another send form", () => {
+  const page = (privateMode: boolean) => <PqSendFlow profileId="profile" selected={WALLET} contacts={[]} privateMode={privateMode}
+    net={net} setting={SETTING} balance={null} height={83n} onChanged={onChanged} onExit={() => {}} />;
+  const view = render(page(false));
+  expect(screen.getByText("Updating…")).toBeTruthy();
+  expect(screen.queryByText(/Read at block/)).toBeNull();
+  view.rerender(page(true));
+  expect(screen.queryByText("Updating…")).toBeNull();
+  expect(screen.getByText("••••")).toBeTruthy();
 });
 
 test("the balance says at which block it was read and that the fee is on top", async () => {

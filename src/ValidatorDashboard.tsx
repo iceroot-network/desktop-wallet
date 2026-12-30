@@ -13,8 +13,9 @@ import { STATUS_WORDS, safeText } from "./walletData";
 import { WalletSelect, type WalletPageProps } from "./WalletPages";
 import "./validator-dashboard.css";
 
-type Section = "overview" | "rewards" | "production" | "rounds" | "voters" | "sharing";
-const SECTIONS: readonly { readonly id: Section; readonly label: string }[] = [
+export type ValidatorSection = "overview" | "rewards" | "production" | "rounds" | "voters" | "sharing";
+type SectionChoice = { initialSection?: ValidatorSection; onSection?: (section: ValidatorSection) => void };
+const SECTIONS: readonly { readonly id: ValidatorSection; readonly label: string }[] = [
   { id: "overview", label: "Overview" }, { id: "rewards", label: "Rewards" }, { id: "production", label: "Production" },
   { id: "rounds", label: "Ranking history" }, { id: "voters", label: "Voters" }, { id: "sharing", label: "Sharing" },
 ];
@@ -65,11 +66,15 @@ function Overview(props: { net: WalletPageProps["net"]; record: ValidatorRecord;
   </div>;
 }
 
-function Body(props: WalletPageProps & { address: string; reads: ValidatorReads; cacheKey: string; onProfile: () => void }) {
+function Body(props: WalletPageProps & SectionChoice & { address: string; reads: ValidatorReads; cacheKey: string; onProfile: () => void }) {
   const { net, reads, address, onProfile } = props;
   const privacy = props.hideBalances === true;
   const height = props.data.height;
-  const [section, setSection] = useState<Section>("overview");
+  const [section, setSection] = useState<ValidatorSection>(props.initialSection ?? "overview");
+  function select(next: ValidatorSection) {
+    setSection(next);
+    props.onSection?.(next);
+  }
   const [rate, setRate] = useState<{ ppm: number | null; reason: string | null } | null>(null);
   const [tick, setTick] = useState(0);
   const busy = useQueueBusy(reads.queue);
@@ -84,7 +89,7 @@ function Body(props: WalletPageProps & { address: string; reads: ValidatorReads;
   const note = data ? resignedNote(data.status) : null;
   return <div>
     <nav className="wallet-tabs" aria-label="Validator sections">{SECTIONS.map(item =>
-      <button key={item.id} type="button" aria-pressed={section === item.id} className={section === item.id ? "active" : ""} onClick={() => setSection(item.id)}>{item.label}</button>)}</nav>
+      <button key={item.id} type="button" aria-pressed={section === item.id} className={section === item.id ? "active" : ""} onClick={() => select(item.id)}>{item.label}</button>)}</nav>
     <div className="validator-body">
       <ReadStatus state={record.state} retry={record.retry} reading="Reading the validator…" busyNow={busy} />
       {data?.inactivity ? <InactivityNotice details={data.inactivity} />
@@ -109,7 +114,7 @@ function Body(props: WalletPageProps & { address: string; reads: ValidatorReads;
  * sees the same, as the page builds nothing and signs nothing (it imports nothing from session.ts). `reads` is the
  * reads of the connected network; a test gives its own.
  */
-export function ValidatorDashboard(props: WalletPageProps & { selected: WalletReference | null; reads?: ValidatorReads | null; cacheKey?: string; onProfile: () => void }) {
+export function ValidatorDashboard(props: WalletPageProps & SectionChoice & { selected: WalletReference | null; reads?: ValidatorReads | null; cacheKey?: string; onProfile: () => void }) {
   const { net, data, selected } = props;
   const view = data.wallets.find(wallet => wallet.ref.id === selected?.id);
   const own = view ? ownValidator(view.info, data.validators) : undefined;

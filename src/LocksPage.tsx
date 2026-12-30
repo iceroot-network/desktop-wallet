@@ -41,7 +41,7 @@ export function LocksPage(props: DataProps) {
   const [refresh, setRefresh] = useState(0);
   const back = () => { setView({ kind: "home" }); setRefresh(value => value + 1); };
   const data = { ...props, onExit: back, revision: (props.revision ?? 0) + refresh };
-  const { release } = useRelease(props.operations);
+  const { release } = useRelease(props.operations, props.height);
   if (release && !release.timeLocks && !release.htlc) return <Unavailable title="Locks" what="time locks or hash locks" onExit={props.onExit} />;
   switch (view.kind) {
     case "time-lock": return <TimeLockFlow {...data} />;
@@ -256,7 +256,7 @@ function TimeLockFlow(props: DataProps) {
     if (!release.blockTimeKnown) throw new Error(LOCK_CLOCK_ERROR);
     return { parameters: release, age: await readLockClock(reader) };
   }), [props.operations]);
-  const clock = useOperationRead(readClock, LOCK_CLOCK_ERROR, undefined, settingsRead);
+  const clock = useOperationRead(readClock, LOCK_CLOCK_ERROR, undefined, { ...settingsRead, retryBlock: props.height });
   const release = clock.value?.parameters;
   const [zone, setZone] = useState<TimeInputZone>("local");
   const [rows, setRows] = useState<TimeLockRow[]>([{ recipient: "", amount: "", when: toLocalInput(Date.now() + 3_600_000) }]);
@@ -276,7 +276,7 @@ function TimeLockFlow(props: DataProps) {
   const slotOf = (row: TimeLockRow): number => {
     if (!release) throw new Error("The network clock has not been read yet. Try again in a moment.");
     const ms = scheduleTimeMs(row.when, zone, row.offsetMinutes);
-    if (ms <= Date.now()) throw new Error("Choose a date and time in the future.");
+    if (ms <= Date.now()) throw new Error("This time has passed on your device clock. Check your clock and choose a future time.");
     return slotAt(ms / 1000, release);
   };
   const rowReady = (row: TimeLockRow) => {
@@ -368,7 +368,7 @@ function TimeLockClaimFlow({ locks, visible, openings, release, ...props }: Data
 
 function HtlcLockFlow(props: DataProps) {
   const { assets, asset, selectAsset, error } = useHeldAssets(props);
-  const { release } = useRelease(props.operations);
+  const { release } = useRelease(props.operations, props.height);
   const [recipient, setRecipient] = useState("");
   const [amount, setAmount] = useState("");
   const [expiry, setExpiry] = useState("");

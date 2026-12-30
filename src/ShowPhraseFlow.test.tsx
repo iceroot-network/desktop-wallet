@@ -32,7 +32,7 @@ const { PASSWORD, LEGACY_PASSWORD, PHRASE } = fx;
 const opened = fx;
 vi.mock("./profileVault", async original => {
   const real = await original<typeof import("./profileVault")>();
-  const { PqError } = await import("./pqKeys");
+  const { PqError, toPqError } = await import("./pqKeys");
   const owners: Record<string, { address: string; phrase: string; legacy?: boolean }> = {
     main: { address: fx.ADDRESS, phrase: fx.PHRASE },
     other: { address: fx.OTHER_ADDRESS, phrase: fx.OTHER_PHRASE },
@@ -44,7 +44,7 @@ vi.mock("./profileVault", async original => {
       fx.started += 1;
       fx.during?.();
       if (password !== fx.PASSWORD) throw new PqError("WrongPassword", "That password did not unlock this profile.");
-      if (fx.activeWallet === "missing") throw new PqError("KeystoreMissing", "The saved keystore file for this wallet could not be found.");
+      if (fx.activeWallet === "missing") throw toPqError({ code: "KeystoreMissing" });
       const owner = owners[fx.activeWallet];
       if (owner.legacy) {
         if (!legacyPassword) throw new PqError("LegacyWalletPasswordRequired", "This wallet still uses its previous wallet password. Enter it once to update it to your profile password.");
@@ -501,7 +501,8 @@ test("a missing keystore, wrong wallet, or legacy wallet password shows the righ
   fx.activeWallet = "missing";
   render(view());
   await submit();
-  expect((await screen.findByRole("alert")).textContent).toBe("The saved keystore file for this wallet could not be found.");
+  const { toPqError } = await import("./pqKeys");
+  expect((await screen.findByRole("alert")).textContent).toBe(toPqError({ code: "KeystoreMissing" }).message);
   expect(shownWords()).toEqual([]);
   cleanup();
 

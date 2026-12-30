@@ -121,6 +121,55 @@ test.each(["lock", "cancel"])("a large import stops queued name reads on %s", as
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
+test.each(["review", "confirmation"] as const)("editing one recipient keeps completed lookups only until %s", async phase => {
+  vi.useFakeTimers();
+  const rows = nameRows(120);
+  let changed = false;
+  const starts: number[] = [];
+  const resolve = vi.fn(async (name: string) => {
+    starts.push(performance.now());
+    return changed && name === rows[0].recipient ? "new-holder" : "sample-" + name;
+  });
+  const view = renderHook((items: TransferEntry[]) => useRecipientNames(items, resolve), { initialProps: rows });
+  await act(async () => { await vi.advanceTimersByTimeAsync(35_000); });
+  const before = resolve.mock.calls.length;
+  expect(before).toBeGreaterThan(100);
+  expect(before).toBeLessThan(rows.length);
+  const edited = [...rows.slice(0, -1), { recipient: "revised", amount: "2" }];
+  view.rerender(edited);
+  await act(async () => { await vi.runAllTimersAsync(); });
+  expect(resolve).toHaveBeenCalledTimes(rows.length);
+  expect(view.result.current.payments).toEqual(edited.map(row => ({
+    recipient: "sample-" + row.recipient, amount: row.amount,
+  })));
+  changed = phase === "review";
+  const reviewed = await completeLookups(() => view.result.current.prepare(() => true));
+  expect(reviewed?.[0].recipient).toBe(changed ? "new-holder" : "sample-" + rows[0].recipient);
+  expect(resolve).toHaveBeenCalledTimes(rows.length * 2);
+  if (!changed) {
+    changed = true;
+    expect(await completeLookups(() => view.result.current.verify(() => true))).toBe(false);
+    expect(resolve).toHaveBeenCalledTimes(rows.length * 3);
+  }
+  expect(view.result.current.blocked).toBe(true);
+  expect(view.result.current.warning).toBeTruthy();
+  expect(starts.slice(180).every((time, i) => time - starts[i] >= 60_000)).toBe(true);
+});
+
+test("a new resolver cannot use completed answers from a pending list", async () => {
+  vi.useFakeTimers();
+  const rows = nameRows(40);
+  const first = vi.fn(async (name: string) => "before-" + name);
+  const second = vi.fn(async (name: string) => "after-" + name);
+  const view = renderHook((resolve: typeof first) => useRecipientNames(rows, resolve), { initialProps: first });
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  expect(first.mock.calls.length).toBeGreaterThan(0);
+  view.rerender(second);
+  await act(async () => { await vi.runAllTimersAsync(); });
+  expect(second).toHaveBeenCalledTimes(rows.length);
+  expect(view.result.current.payments.every(row => row.recipient.startsWith("after-"))).toBe(true);
+});
+
 test("editing a large list cancels queued name reads without carrying forward an old answer", async () => {
   vi.useFakeTimers();
   const resolve = vi.fn(async (name: string) => "sample-" + name);
