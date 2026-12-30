@@ -2455,6 +2455,33 @@ test.each(["standard", "testnet", "changed", "fractional", "zero", "missing", "m
   },
 );
 
+test("the voter share uses the entire pasted percentage before review", async () => {
+  const { props, command } = account({ kind: "share-declare", operation: { shareBasisPoints: 2475, intervalDays: 7, payout: FUNDED_ADDRESS } });
+  render(<ShareDeclareFlow {...props} />);
+  const field = screen.getByLabelText<HTMLInputElement>("Share for voters (percent)");
+  const review = screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" });
+  const paste = (text: string) => {
+    field.select();
+    fireEvent.paste(field, { clipboardData: { getData: () => text } });
+  };
+  paste("  24.75  ");
+  expect(field.value).toBe("24.75");
+  paste("100.001");
+  expect(field.value).toBe("");
+  expect(field.getAttribute("aria-invalid")).toBe("true");
+  expect(screen.getByText("The pasted value is too long. Check the full value.")).toBeTruthy();
+  expect(review.disabled).toBe(true);
+  paste("2\n5");
+  fireEvent.click(review);
+  await screen.findByRole("alert");
+  expect(command).not.toHaveBeenCalledWith("id_draft_share_declare", expect.anything());
+  paste("  24.75  ");
+  fireEvent.click(review);
+  await screen.findByRole("button", { name: "Sign and send" });
+  expect(command).toHaveBeenCalledWith("id_draft_share_declare", expect.objectContaining({ shareBasisPoints: 2475 }));
+  expect(within(screen.getByLabelText("What you sign")).getByText("Share for voters").nextElementSibling?.textContent).toContain("24.75 percent");
+});
+
 test("a validator key change and the reward share are desktop pages with their own refusals", async () => {
   const { props, command } = account({ kind: "share-declare", operation: { shareBasisPoints: 2550, intervalDays: 7, payout: FUNDED_ADDRESS } });
   render(<ShareDeclareFlow {...props} />);

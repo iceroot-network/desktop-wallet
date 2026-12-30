@@ -8,7 +8,7 @@ import { useKeyChoice } from "./keyChoice";
 import { readRelease } from "./chainReads";
 import { exactAmount } from "./shared/wallet-ops/pqOperations";
 import { nativeTicker } from "./shared/wallet-ops/ticker";
-import { Confirm, Field, Memo, Note, RequestFlow, useRelease, type DataProps } from "./requestKit";
+import { Confirm, Field, Memo, Note, RequestFlow, useRelease, useWholePaste, type DataProps } from "./requestKit";
 import { estimatedActivationMs, payoutVoteSentence, readPayoutVote, shareDeclareMeaning, type PayoutVote } from "./shareDeclareText";
 
 /**
@@ -52,6 +52,7 @@ const UNVERIFIED_SURCHARGE = "The declaration surcharge could not be verified. C
 export function ShareDeclareFlow(props: DataProps) {
   const self = props.operations.wallet();
   const [share, setShare] = useState("");
+  const shareField = useWholePaste(share, setShare, 6);
   const [days, setDays] = useState(7);
   const [payout, setPayout] = useState(self.address);
   const [memo, setMemo] = useState("");
@@ -104,7 +105,7 @@ export function ShareDeclareFlow(props: DataProps) {
     <Note>Declaring only records the terms. They take effect at an interval start at least 24 hours after the transaction is in a block, and you must send the voters' payments yourself, from the address you choose, which must hold the funds.</Note>
     {(release || error) && surcharge !== 0n && <Note>{surcharge === null ? UNVERIFIED_SURCHARGE
       : `The network fee includes a declaration surcharge of ${exactAmount(surcharge, 18)} ${props.operations.ticker}.`}</Note>}
-    <Field label="Share for voters (percent)" value={share} onChange={setShare} maxLength={6} inputMode="decimal" placeholder="0" />
+    <Field label="Share for voters (percent)" {...shareField} inputMode="decimal" placeholder="0" />
     <label className="field"><span>Paid every</span>
       <select value={days} onChange={event => setDays(Number(event.target.value))}>
         <option value={1}>Day</option>
