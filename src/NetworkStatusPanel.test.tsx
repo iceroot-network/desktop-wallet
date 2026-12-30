@@ -53,6 +53,36 @@ test("a section that failed after it had been read keeps its last data, marked a
   expect(fact("Indexer")).not.toMatch(/Last read/);
 });
 
+test("the prior network snapshot remains together until the next block list settles", async () => {
+  const net = await connected();
+  const reader = heartwoodOf(net)!.reader;
+  const status = await reader.status();
+  const index = await reader.indexerStatus();
+  const page = await reader.blocks(0, 8);
+  const blocks = page.blocks.map(row => ({ ...row, finalized: null }));
+  const relay = vi.spyOn(reader, "status").mockResolvedValue({ ...status, finalizedHeight: status.height - 1 });
+  const seen = vi.spyOn(reader, "indexerStatus").mockResolvedValue(index);
+  const list = vi.spyOn(reader, "blocks").mockResolvedValue({ ...page, blocks });
+  const view = render(<NetworkStatusPanel net={net} height={1n} />);
+  const rows = () => [...document.querySelectorAll(".block-list li")].map(row => row.textContent);
+  await waitFor(() => expect(rows()[0]).toContain("not final yet"));
+  const prior = rows();
+  const cutoff = fact("Finality");
+  let finish!: () => void;
+  list.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ ...page, blocks: blocks.slice(1) }); }));
+  relay.mockResolvedValueOnce({ ...status, finalizedHeight: status.height });
+  seen.mockResolvedValueOnce({ ...index, indexedHeight: status.height - 1 });
+  view.rerender(<NetworkStatusPanel net={net} height={2n} />);
+  await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+  expect(rows()).toEqual(prior);
+  expect(fact("Finality")).toBe(cutoff);
+  expect(screen.getByRole("status").textContent).toBe("Updating…");
+  finish();
+  await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+  expect(rows()).toHaveLength(blocks.length - 1);
+  expect(rows().every(row => row?.includes("Finality unavailable"))).toBe(true);
+});
+
 test.each(["relay", "blocks", "indexer", "ahead", "network", "height", "repeat", "behind"] as const)(
   "a failed or inconsistent read cannot label the latest blocks from an earlier cutoff (%s)", async mode => {
     const net = await connected();
