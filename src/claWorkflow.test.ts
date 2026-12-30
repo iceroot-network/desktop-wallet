@@ -20,8 +20,8 @@ type Signature = { id: number; comment: string; sha256: string };
 function fixture(count = 264) {
   const pr = {
     state: "open", commits: count, user: person(1),
-    base: { sha: sha(count + 1), repo: { id: 8 } },
-    head: { sha: sha(count), repo: { id: 9 } },
+    base: { ref: "base", sha: sha(count + 1), repo: { id: 8 } },
+    head: { ref: "head", sha: sha(count), repo: { id: 9 } },
   };
   const commits: Commit[] = Array.from({ length: count }, (_, i) => ({ sha: sha(i + 1), author: person(1) }));
   const comparison = { base_commit: { sha: pr.base.sha }, total_commits: count, ahead_by: count, behind_by: 3 };
@@ -30,6 +30,8 @@ function fixture(count = 264) {
   const waits: number[] = [];
   const faults: { status: number; headers?: Record<string, string> }[] = [];
   const notePages: number[] = [];
+  type Status = { sha: string; state: string; context: string; description: string };
+  const statuses: (Status & { id: number })[] = [];
   const states: string[] = [];
   const failures: string[] = [];
   const comments: string[] = [];
@@ -37,9 +39,11 @@ function fixture(count = 264) {
   const options = {
     fail: false, extraPage: false, conflict: false, changeOnRead: 0,
     manyComments: false, failWrite: false, stopAfterPage: 0,
+    moving: false, failSignatures: false, closeOnRead: 0, newerOnCheck: 0, omitStatus: false,
     change: (current: typeof pr) => { current.head.sha = sha(0); },
   };
   let reads = 0;
+  let statusReads = 0;
   let listings = 0;
   const github = {
     rest: {
@@ -51,6 +55,8 @@ function fixture(count = 264) {
         },
         get: async () => {
           if (++reads === options.changeOnRead) options.change(pr);
+          if (options.moving) pr.base.ref = "base-" + reads;
+          if (reads === options.closeOnRead) pr.state = "closed";
           return { data: structuredClone(pr) };
         },
       },
@@ -63,14 +69,27 @@ function fixture(count = 264) {
         createComment: async ({ body }: { body: string }) => comments.push(body),
       },
       repos: {
-        createCommitStatus: async (status: { sha: string; state: string }) => {
-          expect(status.sha).toBe(sha(count));
+        createCommitStatus: async (status: Status) => {
+          expect(status.context).toBe("CLA");
           states.push(status.state);
-          return { data: { id: states.length }, headers: {} };
+          const data = { ...status, id: states.length };
+          statuses.push(data);
+          return { data, headers: {} };
         },
-        getContent: async () => ({
-          data: { content: Buffer.from(JSON.stringify({ signedContributors: signatures })).toString("base64") },
-        }),
+        listCommitStatusesForRef: async ({ ref, per_page }: { ref: string; per_page: number }) => {
+          expect(per_page).toBe(100);
+          const data = statuses.filter(s => s.sha === ref).reverse();
+          if (options.omitStatus) return { data: [] };
+          if (++statusReads === options.newerOnCheck) {
+            data.unshift({ ...data[0], context: "cLa", id: 100, state: "success" });
+          }
+          data.unshift({ ...data[0], context: "unrelated", id: 101 });
+          return { data };
+        },
+        getContent: async () => {
+          if (options.failSignatures) throw new Error("Unavailable");
+          return { data: { content: Buffer.from(JSON.stringify({ signedContributors: signatures })).toString("base64") } };
+        },
         createOrUpdateFileContents: async ({ content }: { content: string }) => {
           if (options.conflict) {
             options.conflict = false;
@@ -122,7 +141,7 @@ function fixture(count = 264) {
       setTimeout: (retry: () => void, ms: number) => { waits.push(ms); retry(); },
     });
   }
-  return { pr, commits, comparison, signatures, options, states, comments, writes, failures,
+  return { pr, commits, comparison, signatures, options, states, statuses, comments, writes, failures,
     pages, waits, faults, notePages, listings: () => listings, run };
 }
 
@@ -203,6 +222,8 @@ const changed: [string, Fixture["options"]["change"]][] = [
   ["count", pr => { pr.commits++; }],
   ["base", pr => { pr.base.sha = sha(0); }],
   ["head", pr => { pr.head.sha = sha(0); }],
+  ["base ref", pr => { pr.base.ref = "other"; }],
+  ["head ref", pr => { pr.head.ref = "other"; }],
   ["base repository", pr => { pr.base.repo.id++; }],
   ["head repository", pr => { pr.head.repo.id++; }],
 ];
@@ -213,8 +234,15 @@ test.each(changed)("discards a decision if the PR changes its %s", async (_, cha
     if (job === "record") f.commits[0].author = person(2);
     f.options.changeOnRead = 2;
     f.options.change = change;
+    f.options.closeOnRead = 3;
     await f.run(job);
-    expect(f.states).toEqual(job === "record" ? [] : ["pending"]);
+    if (job === "verify") {
+      expect(f.failures).toEqual([incomplete]);
+      expect(f.states.at(-1)).toBe("error");
+      expect(f.states).not.toContain("success");
+    } else {
+      expect(f.states).toEqual([]);
+    }
     expect(f.writes).toEqual([]);
     expect(f.comments).toEqual([]);
   }
@@ -223,9 +251,9 @@ test.each(changed)("discards a decision if the PR changes its %s", async (_, cha
 test("skips a stale comment after the status was posted", async () => {
   const f = fixture();
   f.commits[0].author = person(2);
-  f.options.changeOnRead = 3;
+  f.options.closeOnRead = 3;
   await f.run("verify");
-  expect(f.states).toEqual(["pending", "failure"]);
+  expect(f.states).toEqual(["pending", "failure", "error"]);
   expect(f.comments).toEqual([]);
 });
 
@@ -243,7 +271,7 @@ test("a comparison error cannot authorize the PR or a signature", async () => {
     f.options.fail = true;
     await f.run(job);
     expect(f.failures).toEqual([incomplete]);
-    expect(f.states).toEqual(job === "record" ? [] : ["pending", "failure"]);
+    expect(f.states).toEqual(job === "record" ? [] : ["pending", "error"]);
     expect(f.writes).toEqual([]);
     expect(f.comments).toEqual([]);
   }
@@ -386,5 +414,85 @@ test("an unfinished check fails the job without disclosing the API error", async
   await f.run("verify");
   expect(f.failures).toEqual([incomplete]);
   expect(f.states).not.toContain("success");
+  expect(f.comments).toEqual([]);
+});
+
+test.each([2, 264])("rebuilds coverage for a changed base with %i commits", async count => {
+  const f = fixture(count);
+  f.options.changeOnRead = 2;
+  f.options.change = pr => {
+    pr.base.sha = sha(count + 2);
+    f.comparison.base_commit.sha = pr.base.sha;
+    f.commits[0].author = person(3);
+  };
+  await f.run("verify");
+  expect(f.states).toEqual(["pending", "failure"]);
+  expect(f.comments).toHaveLength(1);
+  expect(f.comments[0]).toContain("@member-3");
+  expect(f.listings() + f.pages.length).toBe(2 * Math.ceil(count / 100));
+});
+
+test("settles the old head and checks a stable new head from scratch", async () => {
+  const f = fixture();
+  f.commits[0].author = person(2);
+  f.options.changeOnRead = 2;
+  f.options.change = pr => {
+    pr.head.sha = sha(300);
+    f.commits[0] = { sha: pr.head.sha, author: person(1) };
+  };
+  await f.run("verify");
+  expect(f.statuses.map(s => [s.sha, s.state])).toEqual([
+    [sha(264), "pending"], [sha(264), "error"], [sha(300), "pending"], [sha(300), "success"],
+  ]);
+  expect(f.pages).toEqual([1, 2, 3, 1, 2, 3]);
+  expect(f.failures).toEqual([]);
+  expect(f.comments).toEqual([]);
+});
+
+test("does not leave a positive decision on a revision that changes during publication", async () => {
+  const f = fixture();
+  f.options.changeOnRead = 3;
+  f.options.change = pr => { pr.user = person(2); };
+  await f.run("verify");
+  expect(f.states).toEqual(["pending", "success", "error", "pending", "failure"]);
+  expect(f.comments[0]).toContain("@member-2");
+});
+
+test("settles an interrupted signature lookup without publishing a guessed decision", async () => {
+  const f = fixture();
+  f.commits[0].author = person(2);
+  f.options.failSignatures = true;
+  await f.run("verify");
+  expect(f.states).toEqual(["pending", "error"]);
+  expect(f.statuses.at(-1)?.description).toBe(incomplete);
+  expect(f.failures).toEqual([incomplete]);
+  expect(f.comments).toEqual([]);
+});
+
+test.each([1, 2])("leaves a newer status alone at ownership check %i", async newerOnCheck => {
+  const f = fixture();
+  f.commits[0].author = person(2);
+  f.options.newerOnCheck = newerOnCheck;
+  await f.run("verify");
+  expect(f.failures).toEqual([incomplete]);
+  expect(f.states).toEqual(newerOnCheck === 1 ? ["pending"] : ["pending", "failure"]);
+  expect(f.comments).toEqual([]);
+});
+
+test("cannot publish when the pending status is not visible", async () => {
+  const f = fixture();
+  f.options.omitStatus = true;
+  await f.run("verify");
+  expect(f.states).toEqual(["pending"]);
+  expect(f.failures).toEqual([incomplete]);
+});
+
+test("stops after one fresh check even if the pull request keeps changing", async () => {
+  const f = fixture();
+  f.options.moving = true;
+  await f.run("verify");
+  expect(f.pages).toEqual([1, 2, 3, 1, 2, 3]);
+  expect(f.states).toEqual(["pending", "error"]);
+  expect(f.failures).toEqual([incomplete]);
   expect(f.comments).toEqual([]);
 });

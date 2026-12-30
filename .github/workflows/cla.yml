@@ -125,9 +125,14 @@ jobs:
               return seen.size === count && seen.has(pr.head.sha) ? accounts : null
             }
 
-            async function stillCurrent(pr, mode) {
-              const { data: now } = await call(() => github.rest.pulls.get(request), mode)
+            async function readPull() {
+              const { data } = await call(() => github.rest.pulls.get(request))
+              return data
+            }
+
+            function sameRevision(pr, now) {
               return now.state === 'open' && now.commits === pr.commits && now.user?.id === pr.user?.id &&
+                now.base?.ref === pr.base?.ref && now.head?.ref === pr.head.ref &&
                 now.base?.sha === pr.base?.sha && now.base?.repo?.id === pr.base?.repo?.id &&
                 now.head?.sha === pr.head.sha && now.head?.repo?.id === pr.head.repo?.id
             }
@@ -144,7 +149,7 @@ jobs:
                   login: user.login, id: user.id, comment: body, url: html_url,
                   created_at, pull_request: pr.html_url, sha256: AGREEMENT_SHA256
                 })
-                if (!await stillCurrent(pr)) return core.setFailed(incomplete)
+                if (!sameRevision(pr, await readPull())) return core.setFailed(incomplete)
                 try {
                   await call(() => github.rest.repos.createOrUpdateFileContents({
                     ...file, branch: BRANCH, sha: data.sha, message: 'Record a CLA signature',
@@ -158,7 +163,7 @@ jobs:
               }
             }
 
-            async function verify(pr, accounts, status) {
+            async function coverage(accounts) {
               const unknown = !accounts
               const missing = accounts || new Map()
               for (const id of TEAM_IDS.split(',')) missing.delete(Number(id))
@@ -180,11 +185,10 @@ jobs:
                   if (repo === context.repo.repo || error.status !== 404) throw error
                 }
               }
-              if (!await stillCurrent(pr)) return core.setFailed(incomplete)
-              const passed = !unknown && !missing.size
-              await status(passed ? 'success' : 'failure', passed
-                ? 'All contributors are covered' : failure)
-              if (!passed) core.setFailed(unknown ? incomplete : failure)
+              return { unknown, missing, passed: !unknown && !missing.size }
+            }
+
+            async function prepareComment({ unknown, missing, passed }) {
               const issue = { ...context.repo, issue_number: number }
               const marker = '<!-- iceroot-cla -->'
               let previous
@@ -204,26 +208,77 @@ jobs:
               )
               if (unknown) lines.push('GitHub could not identify every commit author. Link your commit email to your GitHub account, or split a large pull request, then comment `recheck`.')
               const body = lines.join('\n\n')
-              if (!await stillCurrent(pr)) return core.setFailed(incomplete)
-              if (!previous) await call(() => github.rest.issues.createComment({ ...issue, body }), 'write')
-              else if (previous.body !== body) await call(() => github.rest.issues.updateComment({ ...context.repo, comment_id: previous.id, body }), 'write')
+              if (!previous) return () => call(() => github.rest.issues.createComment({ ...issue, body }), 'write')
+              if (previous.body !== body) return () => call(() => github.rest.issues.updateComment({
+                ...context.repo, comment_id: previous.id, body
+              }), 'write')
+            }
+
+            async function postStatus(sha, state, description, mode = 'write') {
+              const { data } = await call(() => github.rest.repos.createCommitStatus({
+                ...context.repo, sha, context: 'CLA', state, description, target_url: AGREEMENT
+              }), mode)
+              if (!Number.isSafeInteger(data.id) || data.id <= 0) throw new Error(incomplete)
+              return { sha, id: data.id, state }
+            }
+
+            // GitHub lists statuses newest first. Never replace another run's result.
+            async function isLatest(status, mode) {
+              const { data } = await call(() => github.rest.repos.listCommitStatusesForRef({
+                ...context.repo, ref: status.sha, per_page: 100
+              }), mode)
+              const latest = data.find(s => s.context.toLowerCase() === 'cla')
+              return latest?.id === status.id && latest.state === status.state
             }
 
             async function check() {
-              const { data: pr } = await call(() => github.rest.pulls.get(request))
+              let pr = await readPull()
               if (pr.state !== 'open') return
-              const status = (state, description) => call(() => github.rest.repos.createCommitStatus({
-                ...context.repo, sha: pr.head.sha, context: 'CLA', state, description, target_url: AGREEMENT
-              }), state === 'pending' ? 'write' : 'finish')
-              if (!validSha(pr.head?.sha)) throw new Error('Invalid pull request head')
-              if (!recording) await status('pending', 'Checking contributor signatures')
+              if (!validSha(pr.head?.sha)) throw new Error(incomplete)
+              if (recording) return recordSignature(pr, await contributors(pr))
 
-              const accounts = await contributors(pr).catch(async error => {
-                if (!recording && await stillCurrent(pr, 'finish')) await status('failure', failure)
-                throw error
-              })
-              if (recording) return recordSignature(pr, accounts)
-              return verify(pr, accounts, status)
+              let active
+              async function currentPull() {
+                if (!await isLatest(active)) {
+                  active = undefined
+                  throw new Error(incomplete)
+                }
+                return readPull()
+              }
+
+              async function abandon() {
+                const old = active
+                active = undefined
+                if (!await isLatest(old, 'finish')) throw new Error(incomplete)
+                await postStatus(old.sha, 'error', incomplete, 'finish')
+              }
+
+              try {
+                for (let attempt = 0; attempt < 2; attempt++) {
+                  if (!active) active = await postStatus(pr.head.sha, 'pending', 'Checking contributor signatures')
+                  const result = await coverage(await contributors(pr))
+                  const send = await prepareComment(result)
+                  let now = await currentPull()
+                  if (sameRevision(pr, now)) {
+                    active = await postStatus(pr.head.sha, result.passed ? 'success' : 'failure',
+                      result.passed ? 'All contributors are covered' : failure)
+                    now = await currentPull()
+                    if (sameRevision(pr, now)) {
+                      active = undefined
+                      if (!result.passed) core.setFailed(result.unknown ? incomplete : failure)
+                      if (send) await send()
+                      return
+                    }
+                  }
+
+                  // Rebuild the entire decision once. Never carry a signature request forward.
+                  if (attempt || now.state !== 'open' || !validSha(now.head?.sha)) throw new Error(incomplete)
+                  if (active.sha !== now.head.sha || active.state !== 'pending') await abandon()
+                  pr = now
+                }
+              } finally {
+                if (active) await abandon()
+              }
             }
 
             try {

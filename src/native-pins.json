@@ -437,7 +437,7 @@
     ".github/scripts/README.md": "203b3de5bb0564c123aa9cd4b6fba367e3c9a15d59e8297762b17ae0b87e32a5",
     ".github/scripts/release-manifest.mjs": "b07301b4c9d0f66106d7ee3905712a4fdd449c09bb8f8409f4065543c306b683",
     ".github/scripts/signing-status.mjs": "d07266acab2affca468fce289eddfc71d8a1ba69a0aeaf8c3290ff0856f46026",
-    ".github/workflows/cla.yml": "63bb1a270ab18570782ca6826914fabe1263f43b7dd3853de49f8e63758ad2c1",
+    ".github/workflows/cla.yml": "a8dc1c886f076867f09bd10bb3fb1d002a7bab772544ce901878ba19cc860333",
     ".github/workflows/linux-upgrade.yml": "80bfa3a0a5118d2dfe1058f20bbbec5ddfa0805acfc7b178a06d9e661c1edbba",
     ".github/workflows/production.yml": "117416da6dbf42a42a61c22f82b1fc0e9614a1c640ffc01d74dafa1ca6e18eda",
     "package-lock.json": "6720329a3806d889db9ed057b916cac92330c8a10ae1f09546ad107a6027fa10",
