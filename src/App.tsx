@@ -681,7 +681,11 @@ export default function App() {
         // wallet is updated. Re-read the chooser without opening that vault.
         if (openingProfile.current) {
           const minutes = lockMinutesNow.current;
-          if (reason === "idle" && minutes !== "session") {
+          if (reason === "system") {
+            setSetupNotice(openingProfile.current === "upgrade"
+              ? "Profile upgrade closed because the device went to sleep or the screen locked. Select the profile to continue."
+              : "Profile setup closed because the device went to sleep or the screen locked. Please start again.");
+          } else if (reason === "idle" && minutes !== "session") {
             const period = LOCK_PERIOD_WORDS[minutes];
             setSetupNotice(openingProfile.current === "upgrade"
               ? `Profile upgrade closed after ${period} without input. Select the profile to continue.`

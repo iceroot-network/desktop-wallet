@@ -1764,8 +1764,34 @@ async function idleWithOpenKey(strict = false) {
   window.dispatchEvent(new Event("pointerdown"));
 }
 
+test.each(["setup", "upgrade"])("interrupted profile setup explains a system lock during %s", async mode => {
+  const original = testVault.currentProfile("profile")!;
+  testVault.seed({ userProfiles: [], legacyProfiles: mode === "upgrade" ? [{ ...original, id: "legacy", name: "Example" }] : [] });
+  render(<App />);
+  if (mode === "upgrade") {
+    fireEvent.click((await screen.findByText("Example")).closest("button")!);
+    await screen.findByRole("heading", { name: "Upgrade Example" });
+  } else {
+    fireEvent.click(await screen.findByRole("button", { name: /Create profile/ }));
+    fireEvent.change(await screen.findByLabelText(/^Profile name/), { target: { value: "Sample entry" } });
+  }
+  const [enabled, lock] = system.configure.mock.calls.at(-1)!;
+  expect(enabled).toBe(true);
+  await act(async () => { lock(); });
+  await screen.findByRole("heading", { name: /Welcome (back|to IceRoot)/ });
+  expect(screen.queryByDisplayValue("Sample entry")).toBeNull();
+  const message = mode === "upgrade"
+    ? "Profile upgrade closed because the device went to sleep or the screen locked. Select the profile to continue."
+    : "Profile setup closed because the device went to sleep or the screen locked. Please start again.";
+  expect(screen.getByText(message).getAttribute("role")).toBe("status");
+  expect(screen.queryByText(/without input/)).toBeNull();
+  expect(testVault.isUnlocked()).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: /Create profile/ }));
+  expect(screen.queryByText(message)).toBeNull();
+});
+
 test.each(["creation", "upgrade", "short", "active", "cancel", "pagehide"] as const)(
-  "interrupted profile setup explains only an idle closure (%s)", async mode => {
+  "interrupted profile setup distinguishes idle closure from leaving (%s)", async mode => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const minutes = mode === "short" ? 1 : 5;
     localStorage.setItem(LOCK_KEY, String(minutes));
@@ -1799,7 +1825,7 @@ test.each(["creation", "upgrade", "short", "active", "cancel", "pagehide"] as co
       await screen.findByRole("heading", { name: /Welcome (back|to IceRoot)/ });
       expect(screen.queryByDisplayValue("Demo input")).toBeNull();
       if (mode === "cancel" || mode === "pagehide") {
-        expect(screen.queryByText(/without input/)).toBeNull();
+        expect(screen.queryByText(/without input|device went to sleep/)).toBeNull();
         return;
       }
       const message = mode === "upgrade" ? "Profile upgrade closed after five minutes without input. Select the profile to continue."
