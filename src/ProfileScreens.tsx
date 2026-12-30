@@ -217,7 +217,10 @@ export function ProfileChooser({
                     <> <span>Select the exact name, then copy and paste it into the field.</span></>}
                 </p>}
                 {profile.hideName && <button type="button" className="text-link profile-remove-fallback"
-                  aria-expanded={showName} disabled={busy} onClick={() => setShowName(!showName)}>
+                  aria-expanded={showName} disabled={busy} onClick={() => {
+                    if (showName) setConfirmName("");
+                    setShowName(!showName);
+                  }}>
                   {showName ? "Hide name" : "Show name"}
                 </button>}
               </>

@@ -103,6 +103,36 @@ test("removal guidance for an ambiguous name stays private until revealed", () =
   expect(onRemove).not.toHaveBeenCalled();
 });
 
+test.each([true, false])("hiding the name clears the entered removal confirmation (upgrade %s)", async requiresMigration => {
+  const profile = summary({ name: "Birch  Trail", hideName: true, requiresMigration });
+  const onRemove = vi.fn();
+  render(<ProfileChooser theme="light" profiles={[profile]} error={null}
+    onSelect={vi.fn()} onCreate={vi.fn()} onRename={vi.fn()} onRemove={onRemove} />);
+  const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+  click("Remove Hidden profile");
+  if (!requiresMigration) click("Forgot password? Remove from device");
+  const field = screen.getByRole<HTMLInputElement>("textbox");
+  const remove = screen.getByRole<HTMLButtonElement>("button", { name: "Remove profile" });
+  const type = (value: string) => fireEvent.change(field, { target: { value } });
+  for (const name of [profile.name, "Birch"]) {
+    click("Show name");
+    type(name);
+    expect(remove.disabled).toBe(name !== profile.name);
+    click("Hide name");
+    expect(field.value).toBe("");
+    expect(remove.disabled).toBe(true);
+    fireEvent.submit(field.form!);
+    expect(onRemove).not.toHaveBeenCalled();
+  }
+  type("Birch Trail");
+  expect(remove.disabled).toBe(true);
+  type(profile.name);
+  expect(remove.disabled).toBe(false);
+  fireEvent.click(remove);
+  await vi.waitFor(() => expect(onRemove).toHaveBeenCalledTimes(1));
+  expect(onRemove).toHaveBeenCalledWith(profile.id, { forceConfirmName: profile.name });
+});
+
 test("profile spacing stays private until explicitly revealed and a new choice clears confirmation", () => {
   const record = summary({ name: "Hidden  Grove", hideName: true, requiresMigration: true });
   const onRemove = vi.fn();
