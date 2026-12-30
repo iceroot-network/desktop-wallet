@@ -336,6 +336,7 @@ export function createAlertReader(read: (address: string, page: number) => Promi
       report();
       if (!gate.checked()) return;
       for (const view of data.wallets) {
+        if (view.awaitingRefresh) continue;
         const target = wanted.get(view.ref.address);
         if (!target) continue;
         const state = `${view.balance}:${view.info.nonce}`;

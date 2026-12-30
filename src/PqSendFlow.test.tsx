@@ -1186,6 +1186,17 @@ test("the details survive the page going away and coming back, and end with the 
   expect(savedSendForm("profile", WALLET.id, SETTING)).toBeNull();
 });
 
+test("a payment refresh withholds the balance and block on another send form", () => {
+  const page = (privateMode: boolean) => <PqSendFlow profileId="profile" selected={WALLET} contacts={[]} privateMode={privateMode}
+    net={net} setting={SETTING} balance={null} height={83n} onChanged={onChanged} onExit={() => {}} />;
+  const view = render(page(false));
+  expect(screen.getByText("Updating…")).toBeTruthy();
+  expect(screen.queryByText(/Read at block/)).toBeNull();
+  view.rerender(page(true));
+  expect(screen.queryByText("Updating…")).toBeNull();
+  expect(screen.getByText("••••")).toBeTruthy();
+});
+
 test("the balance says at which block it was read and that the fee is on top", async () => {
   render(<PqSendFlow profileId="profile" selected={WALLET} contacts={[]} privateMode={false} net={net} setting={SETTING} balance={1_500_000_000n} height={1234n} onChanged={onChanged} onExit={() => {}} />);
   expect(screen.getByText(/available$/)).toBeTruthy();

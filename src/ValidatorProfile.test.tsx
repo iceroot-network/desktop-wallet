@@ -204,6 +204,24 @@ test("the operations are offered only when the page is given them, and the profi
   expect(screen.getByRole("button", { name: "Resign as a validator for good" })).toBeTruthy();
 });
 
+test("a payment refresh withholds registration advice from an old balance", async () => {
+  const operations = {
+    pin: () => null, ticker: "ROOT",
+    identity: async () => ({ name: null, vote: [], validator: false, nonce: 0n }),
+  };
+  const current = { ...data, wallets: [{ ...data.wallets[0], balance: 0n }] };
+  function profile(snapshot: WalletData) {
+    return createElement(ValidatorProfile, { net, data: snapshot, selectedWalletId: ref.id, onSelectWallet: () => {}, selected: ref,
+      actions: { operations: operations as never, canSign: true, onVote: () => {}, onActivity: () => {}, onChanged: () => {} } });
+  }
+  const view = render(profile({ ...current, wallets: [{ ...current.wallets[0], awaitingRefresh: true }] }));
+  await screen.findByText("Updating…");
+  expect(screen.queryByText(/this account holds/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Register as a validator" })).toBeNull();
+  view.rerender(profile(current));
+  expect(await screen.findByText(/this account holds/)).toBeTruthy();
+});
+
 test("a wallet that is no validator is offered the registration", async () => {
   const operations = { pin: () => null, identity: async () => ({ name: null, vote: [], validator: false, nonce: 0n }), ticker: "ROOT", isUnlocked: () => true, requireIdentity: () => {}, unlock: async () => {}, balance: async () => 0n, validatorSession: () => { throw new Error("not opened"); } };
   render(createElement(ValidatorProfile, { net, data, selectedWalletId: ref.id, onSelectWallet: () => {}, selected: ref,

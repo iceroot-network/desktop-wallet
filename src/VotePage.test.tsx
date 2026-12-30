@@ -631,6 +631,23 @@ async function votingWallet() {
   return { net, data: { ...read, validators }, selectedWalletId: "", onSelectWallet: () => {} };
 }
 
+test("a payment refresh also withholds the voting balance and its title", async () => {
+  const wallet = await votingWallet();
+  const ref = { id: "waiting", name: "Sample", address: addressFor("waiting") };
+  const data = await loadWalletData(wallet.net, [ref]);
+  const { props } = testOperationScreen({});
+  props.operations.votingOptions.mockResolvedValue(options);
+  const page = (waiting: boolean) => <VotePage {...props} canSign wallet={{ ...wallet,
+    selectedWalletId: ref.id, data: { ...data, wallets: [{ ...data.wallets[0], awaitingRefresh: waiting ? true : undefined }] },
+  }} />;
+  const view = render(page(true));
+  const balance = (await screen.findByText("Voting balance")).nextElementSibling!;
+  expect(balance.hasAttribute("title")).toBe(false);
+  expect(balance.textContent).toContain("Updating…");
+  view.rerender(page(false));
+  expect(balance.hasAttribute("title")).toBe(true);
+});
+
 test.each([true, false])("voting filters by registration and resignation without offering standby when canSign is %s", async canSign => {
   const wallet = await votingWallet();
   const { props } = testOperationScreen({});

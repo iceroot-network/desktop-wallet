@@ -627,8 +627,8 @@ export default function App() {
   }, [activeProfileId, retry, networkKey]);
   useEffect(() => () => connectionStore.closed(), []);
 
-  // Step 2: read the wallets now, after every new block and after a confirmed transaction.
-  const following = useRef<FollowedWallets | null>(null);
+  // Keep automatic reads paced while prioritizing the sender after a transaction.
+  const following = useRef<{ net: Network; watch: FollowedWallets } | null>(null);
   // A vault save copies the array. Only a new session, network or account list needs a fresh read.
   useEffect(() => {
     if (!net || !walletRefs) return;
@@ -637,7 +637,7 @@ export default function App() {
       onSync: connectionStore.syncChanged,
       onError: readFailed,
     });
-    following.current = follow;
+    following.current = { net, watch: follow };
     return () => { following.current = null; follow.stop(); };
   }, [net, currentSession, accounts]);
 
@@ -777,7 +777,12 @@ export default function App() {
   const listedAlerts = shownAlerts.filter(alert => state.profiles.some(wallet => wallet.id === alert.walletId));
 
   async function refreshData() {
-    await following.current?.refresh();
+    await following.current?.watch.refresh();
+  }
+  async function refreshSender() {
+    const target = following.current;
+    if (!target || target.net !== operationNet || !selected || !currentSession()) return;
+    await target.watch.refresh(selected.address);
   }
   function toggleSidebarLabels() { setNavHint(null); setSidebarLabels(!sidebarLabels); writePreference("sidebarLabels", !sidebarLabels); }
   function toggleDevMode() { setDevMode(!devMode); writePreference("devMode", !devMode); }
@@ -1348,7 +1353,7 @@ export default function App() {
   const validatorProps = walletProps ?? (retained ? pageProps(retained, null) : null);
   const operationProps = operations && selected ? {
     operations, walletName: selected.name, canSign: selected.kind === "phrase", height: data?.height, privateMode: state.hideBalances,
-    onChanged: refreshData, onActivity: () => navigate("activity"),
+    onChanged: refreshSender, onActivity: () => navigate("activity"),
   } : null;
   const withoutWallets = state.profiles.length === 0;
   const renderSigningPrompt = (actionLabel: string) => (
@@ -1596,7 +1601,7 @@ export default function App() {
             ? renderSigningPrompt("send a transfer")
             : flowNet && operationProps
               ? <PqSendFlow key={walletViewKey} profileId={activeProfile.id} selected={selected}
-                  wallets={state.profiles} onFrom={id => openWallet(id, "send")} fromPending={persisting} contacts={state.contacts} privateMode={state.hideBalances} net={flowNet} setting={state.network} balance={data?.wallets.find(wallet => wallet.ref.id === selected.id)?.balance} height={data?.height} operations={operationProps.operations} signer={() => operationProps.operations.signingKey()} onAssets={() => navigate("assets")} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("walletDetail")} />
+                  wallets={state.profiles} onFrom={id => openWallet(id, "send")} fromPending={persisting} contacts={state.contacts} privateMode={state.hideBalances} net={flowNet} setting={state.network} balance={selectedView?.awaitingRefresh ? null : selectedView?.balance} height={data?.height} operations={operationProps.operations} signer={() => operationProps.operations.signingKey()} onAssets={() => navigate("assets")} onChanged={refreshSender} onActivity={() => navigate("activity")} onExit={() => navigate("walletDetail")} />
               : <SendOffline selected={selected} onSetup={openSetup} />)}
           {page === "burn" && (!selected || selected.kind !== "phrase"
             ? renderSigningPrompt(`burn ${ticker}`)
@@ -1942,10 +1947,11 @@ function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, netwo
     if (id) {
       if (unreadable.has(id)) return "Not an address of this network";
       const row = accounts.get(id);
-      return row ? formatAmount(net, row.balance) : "No wallet balance";
+      return row?.awaitingRefresh ? "Updating…" : row ? formatAmount(net, row.balance) : "No wallet balance";
     }
     // The total counts the wallets from a recovery phrase only, as the Overview does: a tracked address is not the holder's money.
     const wallets = data.wallets.filter(wallet => held.has(wallet.ref.id));
+    if (wallets.some(wallet => wallet.awaitingRefresh)) return "Updating…";
     return wallets.length ? formatAmount(net, wallets.reduce((total, wallet) => total + wallet.balance, 0n)) : "No wallet balance";
   };
   const account = selected && accounts.get(selected.id);

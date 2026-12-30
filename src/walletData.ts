@@ -37,6 +37,8 @@ export type WalletView = {
   readonly info: AccountInfo;
   /** ROOT in base units. */
   readonly balance: bigint;
+  /** The sender has been checked, but this row still belongs to the previous read. */
+  readonly awaitingRefresh?: true;
 };
 
 /** What the pages read. */

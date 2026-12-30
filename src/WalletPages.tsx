@@ -114,8 +114,11 @@ export function WalletOverview(props: WalletPageProps & {
   const labels = props.walletLabels ?? localDisplayNames(wallets, "Wallet");
   const scoped = props.data.wallets.find(wallet => wallet.ref.id === scopedWalletId(scope));
   const counted = props.data.wallets.filter(wallet => !tracked(wallet.ref.id));
-  const total = counted.reduce((sum, wallet) => sum + wallet.balance, 0n);
-  const amount = props.hideBalances ? hidden : scoped ? formatAmount(props.net, scoped.balance) : props.data.wallets.length ? formatAmount(props.net, total) : "No wallets yet";
+  const updating = scoped ? !!scoped.awaitingRefresh : counted.some(wallet => wallet.awaitingRefresh);
+  const amount = props.hideBalances ? hidden
+    : updating ? "Updating…"
+      : scoped ? formatAmount(props.net, scoped.balance)
+        : props.data.wallets.length ? formatAmount(props.net, counted.reduce((sum, wallet) => sum + wallet.balance, 0n)) : "No wallets yet";
   // The scope only changes this summary. A previous sender must never determine whose history is shown.
   const preview = scoped ?? (wallets.length === 1 ? props.data.wallets[0] : undefined);
   const previewProps = preview && { ...props, selectedWalletId: preview.ref.id, fixedWallet: true };
@@ -126,7 +129,7 @@ export function WalletOverview(props: WalletPageProps & {
         {wallets.length > 0 && <WalletScopePicker wallets={wallets} labels={labels} scope={scope} onScope={setScope} />}
         <span className="eyebrow">{scoped ? "WALLET BALANCE" : "TOTAL PORTFOLIO"}</span>
         <h2><PortfolioAmount amount={amount} symbol={nativeTicker(props.net)} /></h2>
-        <span className="connection-note">Read at block {String(props.data.height)}{!scoped && counted.length < props.data.wallets.length ? ". Tracked addresses are not counted." : ""}</span>
+        {!updating && <span className="connection-note">Read at block {String(props.data.height)}{!scoped && counted.length < props.data.wallets.length ? ". Tracked addresses are not counted." : ""}</span>}
         <div className="portfolio-actions">
           <button type="button" className="button button-primary" onClick={() => scoped ? props.onOpenWallet(scoped.ref.id) : props.onWallets()}>
             <WalletMinimal size={17} />{scoped ? "Open wallet" : "View wallets"}
@@ -145,9 +148,9 @@ export function WalletOverview(props: WalletPageProps & {
       <WalletActivity {...previewProps} compact />
     </> : wallets.length > 0 && <section className="panel wt-breakdown">
       <div className="panel-head"><h2>Wallet balances</h2><span>{wallets.length} wallets</span></div>
-      {props.data.wallets.map(({ ref, balance }) => {
+      {props.data.wallets.map(({ ref, balance, awaitingRefresh }) => {
         const kind = tracked(ref.id) ? "Tracked · View only" : "In portfolio";
-        const value = props.hideBalances ? hidden : formatAmount(props.net, balance);
+        const value = props.hideBalances ? hidden : awaitingRefresh ? "Updating…" : formatAmount(props.net, balance);
         const name = labels.get(ref.id) ?? ref.name;
         const label = props.hideBalances ? `Open ${name}, ${kind}` : `Open ${name}, ${kind}, ${shortAddress(ref.address)}, ${value}`;
         return <button type="button" key={ref.id} aria-label={label} onClick={() => props.onOpenWallet(ref.id)}>
@@ -181,7 +184,7 @@ function PortfolioAmount({ amount, symbol }: { amount: string; symbol: string })
  */
 export function ZeroBalanceNote({ net, wallet, hidden: concealed = false, url = TEST_ROOT_URL }: { net: Network; wallet: WalletView | undefined; hidden?: boolean; url?: string | null }) {
   const [failed, setFailed] = useState(false);
-  if (!wallet || concealed || wallet.balance !== 0n || !isTestNetwork(net.chain.name)) return null;
+  if (!wallet || wallet.awaitingRefresh || concealed || wallet.balance !== 0n || !isTestNetwork(net.chain.name)) return null;
   // Inside the app the address can be opened in the system browser by the page's name; the address stays on the line, to copy, whatever happens.
   const open = async () => { setFailed(false); setFailed(!(await openPublicPage("test-root")).opened); };
   return <p className="settings-copy zero-balance-note" role="note">This wallet holds no test {nativeTicker(net)} yet.{url !== null && <> How to get some is explained at <code>{url}</code>.{canOpenPages() && <> <button type="button" className="zero-balance-open" onClick={() => { void open(); }}>Open in browser</button></>}{failed && <> Your browser could not be opened. Copy the address instead.</>}</>}</p>;
@@ -195,7 +198,7 @@ export function WalletAssets(props: WalletPageProps & { heading?: string }) {
     <div className="asset-row">
       <span className="wt-icon"><img src="/brand/iceroot-symbol.png" alt="" /></span>
       <div><h2>{props.heading ?? nativeTicker(props.net)}</h2><small>Network currency for transfers and fees</small></div>
-      <div><small>Available balance</small><strong>{props.hideBalances ? hidden : wallet ? formatAmount(props.net, wallet.balance) : "No wallet selected"}</strong></div>
+      <div><small>Available balance</small><strong>{props.hideBalances ? hidden : wallet?.awaitingRefresh ? "Updating…" : wallet ? formatAmount(props.net, wallet.balance) : "No wallet selected"}</strong></div>
     </div>
     <ZeroBalanceNote net={props.net} wallet={wallet} hidden={props.hideBalances === true} />
     {tracked && <p className="settings-copy">Native assets are made and managed from a wallet that can sign.</p>}
@@ -205,7 +208,7 @@ export function WalletAssets(props: WalletPageProps & { heading?: string }) {
 
 /** What the current API reports about an account besides its balance: nonces and how it is authenticated. */
 function AccountFacts({ wallet, hidden: concealed }: { wallet: WalletView | undefined; hidden: boolean }) {
-  const details = wallet ? accountDetails(wallet.info) : null;
+  const details = wallet && !wallet.awaitingRefresh ? accountDetails(wallet.info) : null;
   if (!wallet || !details) return null;
   return <details className="wt-account-facts">
     <summary>Account details<ChevronRight size={16} aria-hidden="true" /></summary>
@@ -493,7 +496,7 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
   const [showVote, setShowVote] = useState(false);
   const [sort, setSort] = useState<{ key: ActivitySort; desc: boolean }>({ key: "date", desc: true });
   const wallet = walletFor(props);
-  const activityAccount = wallet && !props.compact && !props.hideBalances ? accountDetails(wallet.info) : null;
+  const activityAccount = wallet && !wallet.awaitingRefresh && !props.compact && !props.hideBalances ? accountDetails(wallet.info) : null;
   const pendingAtNode = activityAccount?.pendingAtNode === true && activityAccount.address === address;
   const currentYear = new Date().getUTCFullYear();
   const data = (props.compact ? records?.slice(0, 5) : records)?.map(record => activityItem(record, address, words.get(record.id), props.net)) ?? [];
@@ -558,7 +561,7 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
   const clear = () => { setQuery(""); setDirection("all"); setStatus(""); };
   return <>
     {!props.compact && !props.embedded && <dl className="wt-stats">
-      <div><dt>Available balance</dt><dd>{props.hideBalances ? hidden : wallet
+      <div><dt>Available balance</dt><dd>{props.hideBalances ? hidden : wallet?.awaitingRefresh ? "Updating…" : wallet
         ? <PortfolioAmount amount={formatAmount(props.net, wallet.balance)} symbol={nativeTicker(props.net)} /> : "—"}</dd></div>
       <div><dt>Transactions on page</dt><dd>{records?.length ?? "—"}</dd></div>
       <div><dt>Pending on page</dt><dd>{records?.filter(record => !record.block).length ?? "—"}</dd></div>

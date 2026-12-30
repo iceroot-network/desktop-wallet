@@ -180,8 +180,8 @@ function VoteFlow(props: VotePageProps & {
   const page = (blocked: boolean) => <div className="vt-page">
     <dl className="validator-metrics vt-summary">
       <div><dt>Voting balance</dt>
-        <dd title={!wallet?.hideBalances && view && wallet ? formatAmount(wallet.net, view.balance) : undefined}>
-          {wallet?.hideBalances ? "••••" : wallet && view && identity.canVote
+        <dd title={!wallet?.hideBalances && view && !view.awaitingRefresh && wallet ? formatAmount(wallet.net, view.balance) : undefined}>
+          {wallet?.hideBalances ? "••••" : view?.awaitingRefresh ? "Updating…" : wallet && view && identity.canVote
             ? Amount.format(view.balance, wallet.net.token.decimals, { maxFraction: 2, grouping: true }) : "—"}
           {" "}<small>{props.operations.ticker}</small>
         </dd>
