@@ -2018,9 +2018,10 @@ async function chooseKey(change: typeof KEY_CHANGE_CASES[number], shownId = hold
   const authentication = target === "second"
     ? { state: "key_and_second", key_id: "bb".repeat(32), second_key_id: "cc".repeat(32) }
     : { state: "key", key_id: "bb".repeat(32) };
-  const reader = { networkName: "devnet", target: { relay: "relay" }, post: async () => ({
+  const record = {
     address: FUNDED_ADDRESS, nonce: "3", mempool_nonce: "3", block_identifier: { index: 40 }, authentication,
-  }) };
+  };
+  const reader = { networkName: "devnet", target: { relay: "relay" }, post: async () => record };
   const wallet = { id: "w2", name: "Key holder", address: held.address, publicKey: savedKey ?? undefined };
   const { props, command } = account({ kind, operation }, { reader, peers: [{ wallet, open: true }] });
   const open = vi.spyOn(keys, "pqKeyFor").mockImplementation(id => id === wallet.id ? opened : undefined);
@@ -2035,8 +2036,26 @@ async function chooseKey(change: typeof KEY_CHANGE_CASES[number], shownId = hold
   fireEvent.change(screen.getByLabelText(/Wallet that holds/), { target: { value: wallet.id } });
   fireEvent.click(screen.getByRole("checkbox", { name: /I understand/ }));
   const review = () => fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
-  return { command, review, open, wallet, rerender, props, authentication };
+  return { command, review, open, wallet, rerender, props, authentication, record };
 }
+
+test.each([
+  [0, "authentication"], [1, "authentication"], [2, "authentication"],
+  [1, "nonce"], [1, "pending"], [1, "height"],
+] as const)("a changed account is distinct from an unreadable key for action %i and %s", async (index, field) => {
+  const { command, review, record } = await chooseKey(KEY_CHANGE_CASES[index]);
+  review();
+  const sign = await screen.findByRole("button", { name: "Sign and send" });
+  if (field === "authentication") record.authentication.key_id = "dd".repeat(32);
+  if (field === "nonce") record.nonce = record.mempool_nonce = "4";
+  if (field === "pending") record.mempool_nonce = "4";
+  if (field === "height") record.block_identifier.index = 39;
+  fireEvent.click(sign);
+  const message = (await screen.findByRole("alert")).textContent;
+  expect(message).toContain("The details changed after the preview.");
+  expect(message).not.toContain("This wallet’s key could not be checked.");
+  expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+});
 
 test.each([
   [0, "key_id", false], [1, "key_id", false], [1, "second_key_id", false],
@@ -2066,7 +2085,12 @@ test.each(["missing", "changed", "incomplete", "released"] as const)("occupied s
   if (condition === "incomplete") Object.assign(authentication, { state: "key_and_second" });
   if (condition === "released") open.mockReturnValue(undefined);
   fireEvent.click(sign);
-  expect((await screen.findByRole("alert")).textContent).toMatch(/key|signing|review/i);
+  const message = (await screen.findByRole("alert")).textContent;
+  if (condition === "changed") expect(message).toContain("The details changed after the preview.");
+  else {
+    expect(message).not.toContain("The details changed after the preview.");
+    expect(message).toMatch(/key|signing|review/i);
+  }
   expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
 });
 

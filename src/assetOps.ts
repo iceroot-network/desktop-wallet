@@ -750,11 +750,13 @@ function accountKeyChange(holder: SelectedKey, action: 'add' | 'account' | 'seco
     requireMultisigAccount(current);
     const { state } = current.authentication;
     if (selected) checkFree(current, selected);
+    if (reviewed && (current.height < reviewed.height || current.nonce !== reviewed.nonce
+      || current.mempoolNonce !== reviewed.mempoolNonce
+      || JSON.stringify(current.authentication) !== JSON.stringify(reviewed.authentication))) {
+      throw new PreSignRefusal('The details changed after the preview.');
+    }
     if (!holder.isCurrent() || state === 'multisig' || (action === 'add' && state === 'key_and_second')
-      || (action === 'second' && state !== 'key_and_second')
-      || (reviewed && (current.height < reviewed.height || current.nonce !== reviewed.nonce
-        || current.mempoolNonce !== reviewed.mempoolNonce
-        || JSON.stringify(current.authentication) !== JSON.stringify(reviewed.authentication)))) {
+      || (action === 'second' && state !== 'key_and_second')) {
       throw new PreSignRefusal('This wallet’s key could not be checked.');
     }
     reviewed ??= current;
