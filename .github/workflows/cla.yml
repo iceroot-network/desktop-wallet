@@ -32,40 +32,273 @@ jobs:
     steps:
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
-          script: |
-            const { comment, issue } = context.payload
-            const { user, body, created_at, html_url } = comment
-            const { SENTENCE, TEAM_IDS, AGREEMENT_SHA256, RECORD, BRANCH } = process.env
-            if (body !== SENTENCE || TEAM_IDS.split(',').includes(String(user.id))) return
-            const request = { ...context.repo, pull_number: issue.number }
-            const { data: pr } = await github.rest.pulls.get(request)
-            if (pr.state !== 'open') return
-            if (pr.user.id !== user.id) {
-              const commits = await github.paginate(github.rest.pulls.listCommits, { ...request, per_page: 100 })
-              if (!commits.some(c => c.author?.id === user.id)) return
-            }
-            const file = { ...context.repo, path: RECORD }
-            for (let attempt = 0; ; attempt++) {
-              const { data } = await github.rest.repos.getContent({ ...file, ref: 'refs/heads/' + BRANCH })
-              const log = JSON.parse(Buffer.from(data.content, 'base64'))
-              if (log.signedContributors.some(s => s.id === user.id && s.sha256 === AGREEMENT_SHA256)) return
-              log.signedContributors.push({
-                login: user.login, id: user.id, comment: body, url: html_url,
-                created_at, pull_request: pr.html_url, sha256: AGREEMENT_SHA256
-              })
-              try {
-                await github.rest.repos.createOrUpdateFileContents({
-                  ...file, branch: BRANCH, sha: data.sha, message: 'Record a CLA signature',
-                  content: Buffer.from(JSON.stringify(log, null, 2) + '\n').toString('base64')
-                })
-                return
-              } catch (error) {
-                if (error.status !== 409 || attempt >= 4) throw error
-                await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)))
+          script: &cla |
+            const { GITHUB_JOB, AGREEMENT, AGREEMENT_SHA256, SENTENCE, TEAM_IDS, RECORD, BRANCH } = process.env
+            const recording = GITHUB_JOB === 'record'
+            if (!recording && GITHUB_JOB !== 'verify') throw new Error('Unexpected CLA job')
+            const { comment, repository } = context.payload
+            if (recording && (comment.body !== SENTENCE || TEAM_IDS.split(',').includes(String(comment.user.id)))) return
+            const number = context.issue.number
+            const request = { ...context.repo, pull_number: number }
+            const failure = 'See the CLA instructions on this pull request'
+            const incomplete = 'CLA verification could not be completed. Comment `recheck` to try again.'
+
+            // Count every page and retry. Leave time and requests to settle a failed check.
+            const deadline = Date.now() + 240000
+            let remaining = 50
+            let retried = false
+            let throttled = false
+            const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+            async function call(send, mode = 'read') {
+              for (;;) {
+                const closing = mode === 'finish'
+                if (throttled || remaining <= (closing ? 0 : 2) || Date.now() >= deadline + (closing ? 30000 : 0)) {
+                  throw new Error(incomplete)
+                }
+                remaining--
+                try {
+                  const response = await send()
+                  if (response.headers?.['x-ratelimit-remaining'] === '0') throttled = true
+                  return response
+                } catch (error) {
+                  const headers = error.response?.headers || {}
+                  const after = headers['retry-after']
+                  const exhausted = headers['x-ratelimit-remaining'] === '0'
+                  const limited = after !== undefined || exhausted || error.status === 429 || error.status === 403
+                  if (!limited && ![500, 502, 503, 504].includes(error.status)) throw error
+
+                  // Never replay a write. If GitHub asks for a long or unknown delay, stop this job.
+                  let ms = 1000
+                  if (after !== undefined) ms = /^\d+$/.test(after) ? Math.max(ms, Number(after) * 1000) : Infinity
+                  if (exhausted) {
+                    const reset = headers['x-ratelimit-reset']
+                    ms = /^\d+$/.test(reset) ? Math.max(ms, Number(reset) * 1000 - Date.now() + 1000) : Infinity
+                  }
+                  if (limited && after === undefined && !exhausted) ms = Infinity
+                  if (mode !== 'read' || retried || ms > 30000 || Date.now() + ms >= deadline) {
+                    throttled = limited
+                    throw error
+                  }
+                  retried = true
+                  await sleep(ms)
+                }
               }
             }
 
+            const validSha = sha => typeof sha === 'string' && /^[0-9a-f]{40}$/.test(sha)
+
+            // Both jobs require the same complete set, including the submitter.
+            async function contributors(pr) {
+              const count = pr.commits
+              const positive = value => Number.isSafeInteger(value) && value > 0
+              const linked = user => positive(user?.id) && typeof user.login === 'string' && user.login.length > 0
+              if (!positive(count) || !linked(pr.user) || !validSha(pr.base?.sha) ||
+                  !positive(pr.head.repo?.id) || !positive(pr.base.repo?.id) || pr.base.repo.id !== repository.id) return null
+
+              const accounts = new Map([[pr.user.id, pr.user.login]])
+              const seen = new Set()
+              let unlinked = false
+              function add(commits, expected) {
+                if (!Array.isArray(commits) || commits.length !== expected) return false
+                for (const commit of commits) {
+                  if (!validSha(commit?.sha) || commit.sha === pr.base.sha || seen.has(commit.sha)) return false
+                  seen.add(commit.sha)
+                  if (commit.author === null) unlinked = true
+                  else if (linked(commit.author)) accounts.set(commit.author.id, commit.author.login)
+                  else return false
+                }
+                return true
+              }
+
+              // The pull request endpoint stops at 250 even when paginated.
+              const pages = Math.ceil(count / 100)
+              if (pages > remaining - 2) throw new Error(incomplete)
+              const basehead = pr.base.sha + '...' + pr.head.sha
+              for (let page = 1; page <= pages; page++) {
+                const { data, headers } = count <= 250
+                  ? await call(() => github.rest.pulls.listCommits({ ...request, per_page: 100, page }))
+                  : await call(() => github.request('GET /repos/{owner}/{repo}/compare/{basehead}', {
+                      ...context.repo, basehead, per_page: 100, page
+                    }))
+                if (count > 250 && (data.base_commit?.sha !== pr.base.sha ||
+                    data.ahead_by !== count || data.total_commits !== count)) return null
+                if ((page === pages && /rel="next"/.test(headers.link)) ||
+                    !add(count <= 250 ? data : data.commits, Math.min(100, count - seen.size))) return null
+              }
+              return seen.size === count && seen.has(pr.head.sha) ? { accounts, unlinked } : null
+            }
+
+            async function readPull() {
+              const { data } = await call(() => github.rest.pulls.get(request))
+              return data
+            }
+
+            function sameRevision(pr, now) {
+              return now.state === 'open' && now.commits === pr.commits && now.user?.id === pr.user?.id &&
+                now.base?.ref === pr.base?.ref && now.head?.ref === pr.head.ref &&
+                now.base?.sha === pr.base?.sha && now.base?.repo?.id === pr.base?.repo?.id &&
+                now.head?.sha === pr.head.sha && now.head?.repo?.id === pr.head.repo?.id
+            }
+
+            async function recordSignature(pr, participants) {
+              const { user, body, created_at, html_url } = comment
+              if (!participants) return core.setFailed(incomplete)
+              if (!participants.accounts.has(user.id)) return
+              if (participants.unlinked) {
+                if (!sameRevision(pr, await readPull())) return core.setFailed(incomplete)
+                return core.setFailed('Your CLA signature was not recorded. GitHub could not identify every commit author. ' +
+                  'Once all commit authors are identified, please post the signing sentence again.')
+              }
+              const file = { ...context.repo, path: RECORD }
+              for (let attempt = 0; ; attempt++) {
+                const { data } = await call(() => github.rest.repos.getContent({ ...file, ref: 'refs/heads/' + BRANCH }))
+                const log = JSON.parse(Buffer.from(data.content, 'base64'))
+                if (log.signedContributors.some(s => s.id === user.id && s.sha256 === AGREEMENT_SHA256)) return
+                log.signedContributors.push({
+                  login: user.login, id: user.id, comment: body, url: html_url,
+                  created_at, pull_request: pr.html_url, sha256: AGREEMENT_SHA256
+                })
+                if (!sameRevision(pr, await readPull())) return core.setFailed(incomplete)
+                try {
+                  await call(() => github.rest.repos.createOrUpdateFileContents({
+                    ...file, branch: BRANCH, sha: data.sha, message: 'Record a CLA signature',
+                    content: Buffer.from(JSON.stringify(log, null, 2) + '\n').toString('base64')
+                  }), 'write')
+                  return
+                } catch (error) {
+                  if (throttled || error.status !== 409 || attempt >= 4) throw error
+                  await sleep(500 * (attempt + 1))
+                }
+              }
+            }
+
+            async function coverage(accounts) {
+              const unknown = !accounts
+              const missing = accounts || new Map()
+              for (const id of TEAM_IDS.split(',')) missing.delete(Number(id))
+
+              // A signature in any of these public repositories covers the same agreement.
+              const sources = new Set([context.repo.repo, '.github', 'desktop-wallet', 'programs',
+                'sdk-rust', 'sdk-typescript', 'sdk-go', 'heartwood-core'])
+              for (const repo of sources) {
+                if (!missing.size) break
+                try {
+                  const { data } = await call(() => github.rest.repos.getContent({
+                    owner: context.repo.owner, repo, path: RECORD, ref: 'refs/heads/' + BRANCH
+                  }))
+                  const log = JSON.parse(Buffer.from(data.content, 'base64'))
+                  for (const s of log.signedContributors) {
+                    if (s.sha256 === AGREEMENT_SHA256 && s.comment === SENTENCE) missing.delete(s.id)
+                  }
+                } catch (error) {
+                  if (repo === context.repo.repo || error.status !== 404) throw error
+                }
+              }
+              return { unknown, missing, passed: !unknown && !missing.size }
+            }
+
+            async function prepareComment({ unknown, missing, passed }) {
+              const issue = { ...context.repo, issue_number: number }
+              const marker = '<!-- iceroot-cla -->'
+              let previous
+              for (let page = 1; !previous; page++) {
+                const { data, headers } = await call(() => github.rest.issues.listComments({ ...issue, per_page: 100, page }))
+                previous = data.find(c => c.user?.id === 41898282 && c.body?.startsWith(marker))
+                if (!/rel="next"/.test(headers.link)) break
+              }
+              if (passed && !previous) return
+              const lines = [marker, '### Contributor License Agreement']
+              if (passed) lines.push('Thank you. All contributors are covered.')
+              if (missing.size) lines.push(
+                [...missing.values()].map(login => '@' + login).join(', ') + ', please read the [IceRoot CLA](' + AGREEMENT + ').',
+                'If you agree, post a new comment containing exactly this sentence on its own.',
+                '```text\n' + SENTENCE + '\n```',
+                'Your signature is public. If you contribute for an organisation, follow section 8 before signing.'
+              )
+              if (unknown) lines.push('GitHub could not identify every commit author. Link your commit email to your GitHub account, or split a large pull request, then comment `recheck`.')
+              const body = lines.join('\n\n')
+              if (!previous) return () => call(() => github.rest.issues.createComment({ ...issue, body }), 'write')
+              if (previous.body !== body) return () => call(() => github.rest.issues.updateComment({
+                ...context.repo, comment_id: previous.id, body
+              }), 'write')
+            }
+
+            async function postStatus(sha, state, description, mode = 'write') {
+              const { data } = await call(() => github.rest.repos.createCommitStatus({
+                ...context.repo, sha, context: 'CLA', state, description, target_url: AGREEMENT
+              }), mode)
+              if (!Number.isSafeInteger(data.id) || data.id <= 0) throw new Error(incomplete)
+              return { sha, id: data.id, state }
+            }
+
+            // GitHub lists statuses newest first. Never replace another run's result.
+            async function isLatest(status, mode) {
+              const { data } = await call(() => github.rest.repos.listCommitStatusesForRef({
+                ...context.repo, ref: status.sha, per_page: 100
+              }), mode)
+              const latest = data.find(s => s.context.toLowerCase() === 'cla')
+              return latest?.id === status.id && latest.state === status.state
+            }
+
+            async function check() {
+              let pr = await readPull()
+              if (pr.state !== 'open') return
+              if (!validSha(pr.head?.sha)) throw new Error(incomplete)
+              if (recording) return recordSignature(pr, await contributors(pr))
+
+              let active
+              async function currentPull() {
+                if (!await isLatest(active)) {
+                  active = undefined
+                  throw new Error(incomplete)
+                }
+                return readPull()
+              }
+
+              async function abandon() {
+                const old = active
+                active = undefined
+                if (!await isLatest(old, 'finish')) throw new Error(incomplete)
+                await postStatus(old.sha, 'error', incomplete, 'finish')
+              }
+
+              try {
+                for (let attempt = 0; attempt < 2; attempt++) {
+                  if (!active) active = await postStatus(pr.head.sha, 'pending', 'Checking contributor signatures')
+                  const participants = await contributors(pr)
+                  const result = await coverage(participants?.unlinked ? null : participants?.accounts)
+                  const send = await prepareComment(result)
+                  let now = await currentPull()
+                  if (sameRevision(pr, now)) {
+                    active = await postStatus(pr.head.sha, result.passed ? 'success' : 'failure',
+                      result.passed ? 'All contributors are covered' : failure)
+                    now = await currentPull()
+                    if (sameRevision(pr, now)) {
+                      active = undefined
+                      if (!result.passed) core.setFailed(result.unknown ? incomplete : failure)
+                      if (send) await send()
+                      return
+                    }
+                  }
+
+                  // Rebuild the entire decision once. Never carry a signature request forward.
+                  if (attempt || now.state !== 'open' || !validSha(now.head?.sha)) throw new Error(incomplete)
+                  if (active.sha !== now.head.sha || active.state !== 'pending') await abandon()
+                  pr = now
+                }
+              } finally {
+                if (active) await abandon()
+              }
+            }
+
+            try {
+              await check()
+            } catch {
+              core.setFailed(incomplete)
+            }
+
   verify:
+    name: Verify contributor agreements
     needs: record
     if: >-
       !cancelled() && (github.event_name == 'pull_request_target' ||
@@ -83,55 +316,4 @@ jobs:
     steps:
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
-          script: |
-            const { AGREEMENT, AGREEMENT_SHA256, SENTENCE, TEAM_IDS, RECORD, BRANCH } = process.env
-            const number = context.issue.number
-            const request = { ...context.repo, pull_number: number }
-            const { data: pr } = await github.rest.pulls.get(request)
-            if (pr.state !== 'open') return
-            const status = (state, description) => github.rest.repos.createCommitStatus({
-              ...context.repo, sha: pr.head.sha, context: 'CLA', state, description, target_url: AGREEMENT
-            })
-            await status('pending', 'Checking contributor signatures')
-            const commits = await github.paginate(github.rest.pulls.listCommits, { ...request, per_page: 100 })
-            const unknown = commits.length !== pr.commits || commits.some(c => !c.author)
-            const missing = new Map([pr.user, ...commits.map(c => c.author)].filter(Boolean).map(u => [u.id, u.login]))
-            for (const id of TEAM_IDS.split(',')) missing.delete(Number(id))
-
-            // A signature in any of these public repositories covers the same agreement.
-            const sources = new Set([context.repo.repo, '.github', 'desktop-wallet', 'programs',
-              'sdk-rust', 'sdk-typescript', 'sdk-go', 'heartwood-core'])
-            for (const repo of sources) {
-              if (!missing.size) break
-              try {
-                const { data } = await github.rest.repos.getContent({
-                  owner: context.repo.owner, repo, path: RECORD, ref: 'refs/heads/' + BRANCH
-                })
-                const log = JSON.parse(Buffer.from(data.content, 'base64'))
-                for (const s of log.signedContributors) {
-                  if (s.sha256 === AGREEMENT_SHA256 && s.comment === SENTENCE) missing.delete(s.id)
-                }
-              } catch (error) {
-                if (repo === context.repo.repo || error.status !== 404) throw error
-              }
-            }
-            const passed = !unknown && !missing.size
-            await status(passed ? 'success' : 'failure', passed
-              ? 'All contributors are covered' : 'See the CLA instructions on this pull request')
-            const issue = { ...context.repo, issue_number: number }
-            const marker = '<!-- iceroot-cla -->'
-            const comments = await github.paginate(github.rest.issues.listComments, { ...issue, per_page: 100 })
-            const previous = comments.find(c => c.user?.id === 41898282 && c.body?.startsWith(marker))
-            if (passed && !previous) return
-            const lines = [marker, '### Contributor License Agreement']
-            if (passed) lines.push('Thank you. All contributors are covered.')
-            if (missing.size) lines.push(
-              [...missing.values()].map(login => '@' + login).join(', ') + ', please read the [IceRoot CLA](' + AGREEMENT + ').',
-              'If you agree, post a new comment containing exactly this sentence on its own.',
-              '```text\n' + SENTENCE + '\n```',
-              'Your signature is public. If you contribute for an organisation, follow section 8 before signing.'
-            )
-            if (unknown) lines.push('GitHub could not identify every commit author. Link your commit email to your GitHub account, or split a large pull request, then comment `recheck`.')
-            const body = lines.join('\n\n')
-            if (!previous) await github.rest.issues.createComment({ ...issue, body })
-            else if (previous.body !== body) await github.rest.issues.updateComment({ ...context.repo, comment_id: previous.id, body })
+          script: *cla
