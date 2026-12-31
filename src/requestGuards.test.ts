@@ -271,6 +271,7 @@ test("a burn can still defer to the node when its balance read fails", async () 
 
 const lockTerms = {
   lock_id: LOCK, sender: FIRST, recipient: OWN, amount: "10", kind: "htlc", role: "recipient", claimable_now: true,
+  hash_lock: "cc".repeat(32), expiry_height: 90,
   currency: { symbol: TNY.symbol, decimals: TNY.decimals, metadata: { asset_id: TNY.id } },
 };
 
