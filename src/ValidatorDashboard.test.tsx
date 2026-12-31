@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import axe from "axe-core";
 import type { Network, ValidatorInfo } from "./chainTypes";
 import { ValidatorDashboard } from "./ValidatorDashboard";
+import { RewardsSection } from "./ValidatorRewards";
 import { ChainError } from "./heartwood";
 import type { HeartwoodReader } from "./shared/wallet-ops/heartwood";
 import recorded from "./test/validator-answers.json";
@@ -565,10 +566,29 @@ test("production: forged and missed slots per window with the reason when there 
   await waitFor(() => expect(facts()["Production, last 30 days"]).toBe("99.95% of assigned slots forged"));
 });
 
-test("rewards: a validator registered today has counted 1 day, not 1 days", async () => {
-  show(reads({ blockTime: async height => height === 1 ? TIP - 3_600_000 : TIP - 60_000 }));
-  open("Rewards");
-  await screen.findByText(/^Counted 1 UTC day\. Days are UTC days/);
+test.each([
+  ["1 day", TIP - 3_600_000, "Counting: 0 of 1 day", /^Counted 1 UTC day\. Days are UTC days/, "Counting rewards for 0 of 1 UTC day."],
+  ["several days", TIP - 2 * 86_400_000, "Counting: 0 of 3 days", /^Counted 3 UTC days\. Days are UTC days/, "Counting rewards for 0 of 3 UTC days."],
+])("rewards: the first count and a refresh say %s", async (_, registeredMs, counting, counted, refreshing) => {
+  const source = reads();
+  let gate = Promise.resolve();
+  const hold = () => { let release!: () => void; gate = new Promise(resolve => { release = resolve; }); return () => act(async () => release()); };
+  const given = reads({
+    blockTime: async height => height === 1 ? registeredMs : TIP - 60_000,
+    rewardBlocks: async (address, query) => { if (query.minTimeMs !== undefined) await gate; return source.rewardBlocks(address, query); },
+  });
+  const record = await given.record("");
+  const view = (tick: number) => <RewardsSection net={net} reads={given} record={record} appHeight={600n} privacy={false} cacheKey={`count:${counting}`} tick={tick} />;
+  let release = hold();
+  const section = render(view(0));
+  await screen.findByText(counting);
+  await release();
+  await screen.findByText(counted);
+  release = hold();
+  section.rerender(view(1));
+  await screen.findByText(refreshing);
+  await release();
+  await screen.findByText(counted);
 });
 
 test("rank over the rounds: a single round is not called a range", async () => {
