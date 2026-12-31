@@ -633,8 +633,9 @@ export default function App() {
   useEffect(() => {
     if (!net || !walletRefs) return;
     const follow = followWallets(net, walletRefs, {
-      onData: fresh => { setData(fresh); setNetworkError(""); setIdentityPending(!identityChecked(net)); connectionStore.answered(fresh.height, fresh.synced ?? null); },
+      onData: fresh => { setData(fresh); setNetworkError(""); setIdentityPending(!identityChecked(net)); connectionStore.answered(fresh.height, fresh.synced ?? null, net); },
       onSync: connectionStore.syncChanged,
+      onBlock: connectionStore.moved,
       onError: readFailed,
     });
     following.current = { net, watch: follow };
