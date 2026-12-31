@@ -104,6 +104,58 @@ test("sync feedback follows the same report as the height without extending the 
   expect(store.getSnapshot().state).toBe("offline");
 });
 
+test("a block seen between two reads restarts the stall timer and leaves the shown height to the next read", () => {
+  vi.useFakeTimers();
+  const store = createConnection();
+  store.connecting(RELAY, NETHASH);
+  store.moved(41n, true);
+  expect(store.getSnapshot().state).toBe("connecting");
+  store.connected(NETHASH, 41n, 8, true);
+  for (const height of [42n, 43n, 44n]) {
+    vi.advanceTimersByTime(20_000);
+    store.moved(height, true);
+    expect(store.getSnapshot()).toMatchObject({ state: "live", blockHeight: 41 });
+  }
+  // The sync flag of the newest block counts, also over a read that began before that block.
+  store.syncChanged(44n, false);
+  store.answered(43n, true, { height: 44n, synced: false });
+  expect(store.getSnapshot()).toMatchObject({ state: "syncing", blockHeight: 43 });
+  store.syncChanged(43n, true);
+  expect(store.getSnapshot().state).toBe("syncing");
+  // The read for the last block is no new block.
+  vi.advanceTimersByTime(20_000);
+  store.answered(44n, true);
+  expect(store.getSnapshot()).toMatchObject({ state: "live", blockHeight: 44 });
+  vi.advanceTimersByTime(4_000);
+  expect(store.getSnapshot().state).toBe("stalled");
+  store.moved(45n, false);
+  expect(store.getSnapshot()).toMatchObject({ state: "syncing", blockHeight: 44 });
+  // After a failure the node can be further back. A block alone does not end the failure.
+  store.failed("reconnecting", "Unavailable");
+  store.moved(46n, true);
+  expect(store.getSnapshot().state).toBe("reconnecting");
+  vi.advanceTimersByTime(24_000);
+  store.answered(40n, false);
+  expect(store.getSnapshot()).toMatchObject({ state: "syncing", blockHeight: 40 });
+  store.closed();
+});
+
+test("a node that goes back without a failed request shows its own sync status, and its blocks count", () => {
+  vi.useFakeTimers();
+  const store = createConnection();
+  store.connecting(RELAY, NETHASH);
+  store.connected(NETHASH, 103n, 8, true);
+  store.answered(62n, false, { height: 62n, synced: false });
+  expect(store.getSnapshot()).toMatchObject({ state: "syncing", blockHeight: 62 });
+  for (const height of [63n, 64n, 65n, 66n]) {
+    vi.advanceTimersByTime(8_000);
+    store.moved(height, true);
+    store.answered(height, true, { height, synced: true });
+    expect(store.getSnapshot()).toMatchObject({ state: "live", blockHeight: Number(height) });
+  }
+  store.closed();
+});
+
 test("the connecting, reconnecting and offline states point to the node and promise no balances", () => {
   expect(connectionStates.offline.action).toBe("Check that the IceRoot node is running and your network connection is active. The wallet reconnects automatically when it responds.");
   expect(connectionStates.reconnecting.action).toBe("The wallet keeps retrying. If this lasts, check that the IceRoot node is running and your network connection is active.");

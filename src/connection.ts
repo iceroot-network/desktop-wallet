@@ -65,8 +65,10 @@ export type ConnectionStore = ConnectionSource & {
    * `blockTimeSeconds`; after three block times without a new one the link reads as stalled.
    */
   connected(nethash: string, height: bigint, blockTimeSeconds: number, synced: boolean | null): void;
-  /** The node answered at `height`, by a new block or a read: the link works. */
-  answered(height: bigint, synced: boolean | null): void;
+  /** The wallets were read at `height`: the link works. `latest` is the last status the node reported, which can be newer. */
+  answered(height: bigint, synced: boolean | null, latest?: { readonly height: bigint; readonly synced?: boolean | null }): void;
+  /** The watch saw a new block. The wallets can be read later, so the shown height stays, but the stall timer starts again. */
+  moved(height: bigint, synced: boolean | null): void;
   /** A change in sync status at the same height must not reset the stall timer. */
   syncChanged(height: bigint, synced: boolean | null): void;
   /** A failure: a connect that failed (offline, or untrusted when the node serves another chain), or a read that failed while the watch goes on (reconnecting). */
@@ -87,7 +89,10 @@ const closedSnapshot: ConnectionSnapshot = Object.freeze({ state: "offline", blo
  */
 export function createConnection(now: () => number = Date.now): ConnectionStore {
   let snapshot = closedSnapshot;
+  /** The newest block reported by the watch or a read, when it came, and the sync flag reported with it. */
+  let tip = -1n;
   let movedAt = 0;
+  let tipSynced: boolean | null = null;
   let stallAfterMs = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const listeners = new Set<() => void>();
@@ -110,6 +115,11 @@ export function createConnection(now: () => number = Date.now): ConnectionStore 
       publish({ state, blockHeight, nethash });
     }
   }
+  function reported(height: bigint, synced: boolean | null) {
+    if (height !== tip) movedAt = now();
+    tip = height;
+    tipSynced = synced;
+  }
   /** Heights past 2^53 cannot be shown exactly; the page then shows none. */
   function heightOf(height: bigint): number | null {
     return height >= 0n && height <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(height) : null;
@@ -127,18 +137,28 @@ export function createConnection(now: () => number = Date.now): ConnectionStore 
     },
     connected(nethash, height, blockTimeSeconds, synced) {
       stallAfterMs = STALL_BLOCKS * Math.max(1, blockTimeSeconds) * 1000;
+      tip = height;
       movedAt = now();
+      tipSynced = synced;
       settle(heightOf(height), synced, nethash);
     },
-    answered(height, synced) {
+    answered(height, synced, latest) {
       if (snapshot.state === "connecting" || snapshot.state === "untrusted-rpc" || snapshot.state === "offline" || snapshot.relay === null) return;
-      const next = heightOf(height);
-      if (next !== snapshot.blockHeight) movedAt = now();
-      settle(next, synced);
+      // A read can end after a newer block came. Without one, a lower height means that the node is further back.
+      if (latest && latest.height > height) reported(latest.height, latest.synced ?? null);
+      else reported(height, synced);
+      settle(heightOf(height), tipSynced);
+    },
+    moved(height, synced) {
+      if (snapshot.state !== "live" && snapshot.state !== "syncing" && snapshot.state !== "sync-unknown" && snapshot.state !== "stalled") return;
+      reported(height, synced);
+      settle(snapshot.blockHeight, tipSynced);
     },
     syncChanged(height, synced) {
       if (snapshot.state !== "live" && snapshot.state !== "syncing" && snapshot.state !== "sync-unknown") return;
-      if (snapshot.blockHeight !== null && heightOf(height) === snapshot.blockHeight) settle(snapshot.blockHeight, synced);
+      if (height !== tip) return;
+      reported(height, synced);
+      settle(snapshot.blockHeight, tipSynced);
     },
     failed(state, text) {
       stopTimer();

@@ -270,6 +270,8 @@ export function followWallets(net: Network, refs: readonly WalletRef[], handlers
   readonly onData: (data: WalletData) => void;
   readonly onError: (message: string, error: unknown) => void;
   readonly onSync?: (height: bigint, synced: boolean | null) => void;
+  /** The watch saw a new block. The read for it can start later (`automaticInterval`). */
+  readonly onBlock?: (height: bigint, synced: boolean | null) => void;
 }): FollowedWallets {
   const reads = newestOnly();
   const interval = automaticInterval(net, refs);
@@ -368,7 +370,10 @@ export function followWallets(net: Network, refs: readonly WalletRef[], handlers
   void reload();
   const unwatch = net.watch({}, (event) => {
     if (stopped) return;
-    if (event.type === "block") void reload("block");
+    if (event.type === "block") {
+      handlers.onBlock?.(event.block.height, net.synced ?? null);
+      void reload("block");
+    }
     if (event.type === "sync") {
       if (running) syncDuringRead = event;
       handlers.onSync?.(event.height, event.synced);

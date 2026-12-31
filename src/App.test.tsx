@@ -175,6 +175,31 @@ test("a profile save with the same accounts keeps the paced wallet subscription"
   expect(watch).toHaveBeenCalledTimes(starts);
 });
 
+test("with many accounts the status stays Live while blocks arrive, and reads as Stalled once they stop", async () => {
+  let blocks = 0;
+  const index = RECORDED.status.current_block_identifier.index;
+  ({ net } = await recordedNetwork({ overrides: {
+    "/network/status": () => ({ ...RECORDED.status, current_block_identifier: { ...RECORDED.status.current_block_identifier, index: index + blocks } }),
+  } }));
+  // With 45 accounts, two automatic reads are 30 seconds apart: longer than the 24 seconds without a block that read as stalled.
+  const wallets = Array.from({ length: 45 }, (_, i) => ({ id: `wallet-${i}`, name: "Watched", kind: "watch" as const, address: addressFor(`many-${i}`), createdAt: "2026-01-01" }));
+  testVault.seed({ theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD", hideBalances: false, selectedWalletId: "wallet-0", wallets, contacts: [] }] });
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    render(<App />);
+    await unlockFromChooser("Test profile");
+    const status = await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+    for (let second = 0; second < 64; second += 1) {
+      if (second % 8 === 0) blocks += 1;
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      expect(status.textContent).toContain("Live");
+    }
+    await act(() => vi.advanceTimersByTimeAsync(26_000));
+    expect(status.textContent).toContain("Stalled");
+  } finally { vi.useRealTimers(); }
+});
+
 test("opens a profile, pins the devnet identity and shows the balance the node reports", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
