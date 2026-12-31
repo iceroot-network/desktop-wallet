@@ -66,7 +66,7 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
     const store = reminderStore(profileId, scope);
     const history = new ReminderHistory();
     return new TransactionReminders({ profileId, ...scope }, {
-      ...store, current: () => store.current() && identityChecked(net),
+      ...store, open: store.current, current: () => store.current() && identityChecked(net),
     }, (ids, older, current) => read(reader => history.check(
       (side, route, body) => ask(reader, side, route, body), wallet.address, scope, ids, older, current,
     )), () => history.reset(), detail => lateRefusal?.(detail.replace(/\bROOT\b/g, nativeTicker(net, setting))));

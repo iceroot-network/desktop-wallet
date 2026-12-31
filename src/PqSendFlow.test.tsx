@@ -1431,6 +1431,37 @@ test("a failed profile write releases the signed transfer without contacting the
   expect(screen.getByLabelText<HTMLInputElement>("Recipient address").value).toBe(FIRST);
 });
 
+test("Send again repeats the kept transaction after a failed connection check", async () => {
+  let connected = true;
+  const profile = testReminders([], OWN, CHAIN);
+  Object.assign(profile.store, { open: () => true, current: () => connected });
+  // The node does not answer, and the wallet's own check of the network fails in the same outage.
+  behavior.submit = [() => { connected = false; return refuse("Timeout", {}, "no answer"); }];
+  const props = sendProps();
+  render(<PqSendFlow {...props} operations={{ ...props.operations, reminders: profile.open }} />);
+  fill(FIRST, "1");
+  await waitFor(() => expect(button("Review transaction").disabled).toBe(false));
+  fireEvent.click(button("Review transaction"));
+  await findReview();
+  const id = [...drafts.values()][0]!.id;
+  fireEvent.click(button("Sign and send"));
+  await screen.findByRole("button", { name: "Send again" });
+
+  // Still offline: nothing goes out, and the signed transaction stays.
+  fireEvent.click(button("Send again"));
+  await screen.findByText(/Could not send the transaction again/);
+  expect(named("id_signed_submit")).toHaveLength(1);
+  expect(named("id_signed_release")).toHaveLength(0);
+
+  connected = true;
+  await waitFor(() => expect(button("Send again").disabled).toBe(false));
+  fireEvent.click(button("Send again"));
+  await screen.findByText(/Sent to the network/);
+  expect(named("id_signed_submit")).toHaveLength(2);
+  expect(named("id_draft_sign")).toHaveLength(1);
+  expect(profile.ids()).toEqual([id]);
+});
+
 test("a refused nonce after an answer that never came keeps the send unsettled", async () => {
   holdUnresolved(OWN, EARLIER, CHAIN);
   behavior.submit = [() => refuse("NotSent", { reason: "bad_nonce", refusal: "bad_nonce" })];

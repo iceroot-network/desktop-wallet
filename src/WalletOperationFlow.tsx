@@ -409,7 +409,7 @@ function OperationPane({ operations, connectionPending, walletName, title, form,
       else void (form.kind === "request" ? session.confirmRequest(form.key) : session.confirmOperation(form));
     } catch (error) {
       if (signal.aborted) return;
-      askNow("stay");
+      askNow(view.kept ? "keep" : "stay");
       setMessage(pqErrorText(error, "The network could not be confirmed."));
     } finally {
       starting.current = false;

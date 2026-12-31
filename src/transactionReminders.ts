@@ -98,6 +98,11 @@ export class TransactionReminders {
     return epoch === this.#epoch && this.#store.current() && this.#account === accounts.get(this.#key);
   }
 
+  /** The same form, vault session and account, also while the network is not confirmed after a failed read. */
+  #held(epoch: number) {
+    return epoch === this.#epoch && (this.#store.open ?? this.#store.current)() && this.#account === accounts.get(this.#key);
+  }
+
   invalidate() {
     this.#epoch++;
     this.#checked = this.#permission = this.#review = this.#retry = undefined;
@@ -271,10 +276,11 @@ export class TransactionReminders {
     return this.#send(attempt, network, false);
   }
 
+  /** False means that there is nothing to repeat. If the request could not start, this throws and the caller keeps the transaction. */
   async retry(id: string, network: Submit) {
     if (id !== this.#retry) return false;
-    return this.#exclusive(async () => {
-      const epoch = this.#epoch;
+    const epoch = this.#epoch;
+    const sent = await this.#exclusive(async () => {
       let before: Outstanding | undefined;
       try {
         before = await this.#read(epoch);
@@ -285,6 +291,8 @@ export class TransactionReminders {
       if (!before || !this.#active(epoch) || id !== this.#retry) return false;
       return this.#send({ id, before, epoch }, network, true);
     });
+    if (sent || id !== this.#retry || !this.#held(epoch)) return sent;
+    throw new Error("Could not send the transaction again. Check the connection and try again.");
   }
 
   async #send(attempt: { id: string; epoch: number; before: Outstanding }, network: Submit, retry: boolean) {
@@ -293,8 +301,8 @@ export class TransactionReminders {
     let saved: ReminderSnapshot;
     try {
       const result = await this.#store.record(before.saved, id);
-      if (!this.#active(epoch)) return false;
       saved = result.snapshot;
+      if (!this.#active(epoch)) return this.#unsent(before, saved, id);
       if (!saved.ids.includes(id) || result.existed !== before.saved.ids.includes(id)) throw new Error();
       remember(this.#account, this.#owner, saved);
     } catch {
@@ -303,14 +311,14 @@ export class TransactionReminders {
     }
     this.#retry = this.#checked = undefined;
     this.#show("unchecked");
-    if (!this.#active(epoch)) return false;
+    if (!this.#active(epoch)) return this.#unsent(before, saved, id);
     try {
       const reply = await network();
       if (reply?.id !== id) throw new PqError("BadResponse", "Could not verify the earlier transaction. Check again before continuing.");
       return true;
     } catch (error) {
       if (sendWasAdmitted(error)) throw error;
-      if (this.#active(epoch)) this.#retry = id;
+      if (this.#held(epoch)) this.#retry = id;
       // A negative reply to a retry says nothing about the first request.
       const refusal = !retry && !before.ids.includes(id) && error instanceof PqError && error.code === "NotSent" &&
         typeof error.details.refusal === "string" ? error.details.refusal : "";
@@ -331,6 +339,21 @@ export class TransactionReminders {
       }
       throw error;
     }
+  }
+
+  /** The request never started: take its new record back. A record of an earlier request, of any profile, stays. */
+  async #unsent(before: Outstanding, saved: ReminderSnapshot, id: string) {
+    const epoch = this.#epoch;
+    if (before.ids.includes(id) || !saved.ids.includes(id) || !this.#held(epoch)) return false;
+    try {
+      const after = await this.#store.resolve(saved, id);
+      if (!this.#held(epoch)) return false;
+      remember(this.#account, this.#owner, after);
+      this.#show(this.unresolved ? "unchecked" : "idle");
+    } catch {
+      if (this.#held(epoch)) this.#show("update-error");
+    }
+    return false;
   }
 
   /** A result watcher can request a fresh check. Its display label alone is insufficient. */

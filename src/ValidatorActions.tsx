@@ -304,7 +304,7 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
       if (view.kept) void session.resend();
       else void session.confirm(formKey);
     } catch (error) {
-      askNow("stay");
+      askNow(view.kept ? "keep" : "stay");
       setMessage(pqErrorText(error, "The network could not be confirmed."));
     }
   }

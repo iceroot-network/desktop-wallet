@@ -3,6 +3,8 @@ import { canVote, openHeartwood } from "./heartwoodNetwork";
 import { FUNDED_ADDRESS, INDEXER_BASE, RECORDED, RELAY_BASE, replay } from "./test/heartwoodReplay";
 import { MISSING_SIGNERS } from "./accountSigner";
 import { lockAll } from "./keys";
+import { identityChecked, readWallets } from "./lifecycle";
+import { PqError } from "./shared/wallet-ops/errors";
 import { validatorPlatform } from "./test/validatorPlatform";
 import { walletOperations } from "./walletOperations";
 
@@ -234,6 +236,45 @@ test.each(["register", "temporary", "permanent", "revoke"] as const)("validator 
   expect(command).toHaveBeenCalledWith(kind === "register" ? "id_draft_validator_register_files" : "id_draft_validator_resign", expect.objectContaining({ key: 42 }));
   expect(session.view.stage).toBe("review");
   await session.close();
+});
+
+test("a payment without an answer can be repeated once the network is confirmed again", async () => {
+  const { post } = replay();
+  const unanswered = new PqError("Timeout", "No answer");
+  let down = false;
+  const { net } = await openHeartwood(setting, async (...request) => { if (down) throw unanswered; return post(...request); });
+  const reminders = walletOperations(net, setting, "profile", { ...wallet, kind: "phrase" }).reminders()!;
+  let ids: string[] = [];
+  let revision = 0;
+  native.invoke.mockImplementation(async (_command: string, args: Record<string, unknown>) => {
+    const { kind, scope, transactionId } = args.request as { kind: string; scope: unknown; transactionId: string };
+    const reply = (result: object) => ({ profileId: args.profileId, session: args.session, result: { scope, revision: String(revision), ...result } });
+    if (kind === "list") return reply({ kind: "listed", ids });
+    const existed = ids.includes(transactionId);
+    revision += 1;
+    ids = [...new Set([...ids, transactionId])];
+    return reply({ kind: "recorded", transactionId, existed });
+  });
+  const id = "ab".repeat(32);
+  await reminders.open();
+  expect(await reminders.review("form")).toBe(true);
+  await expect(reminders.sign("form", id, async () => {
+    await reminders.submit(id, async () => {
+      down = true;
+      await expect(readWallets(net, [])).rejects.toThrow();
+      throw unanswered;
+    });
+  })).rejects.toBe(unanswered);
+  expect(identityChecked(net)).toBe(false);
+
+  const again = vi.fn(async () => ({ id }));
+  await expect(reminders.retry(id, again)).rejects.toThrow("Check the connection and try again");
+  expect(again).not.toHaveBeenCalled();
+  down = false;
+  await readWallets(net, []);
+  expect(await reminders.retry(id, again)).toBe(true);
+  expect(again).toHaveBeenCalledTimes(1);
+  expect(ids).toEqual([id]);
 });
 
 test("validator registration uses the original key when none is on record", async () => {
