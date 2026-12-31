@@ -120,14 +120,14 @@ export function RewardsSection(props: {
       <div><dt>Since registration</dt><dd>{view(since)}</dd></div>
     </dl>
     {recounting && <p className="flow-note" role="status">{progress
-      ? `Counting rewards for ${progress.done} of ${progress.target} UTC days.`
+      ? `Counting rewards for ${progress.done} of ${progress.target} UTC ${progress.target === 1 ? "day" : "days"}.`
       : "Updating…"}</p>}
     <p className="flow-note" aria-live="polite" aria-busy={recounting}>
       {totalsError ? <span role="alert">{totalsError.message} {totals && STALE_READ}{" "}
           {!totalsError.notFound && <button type="button" className="text-link" disabled={recounting} onClick={() => setAgain(value => value + 1)}>Retry</button>}</span>
         : recounting ? null
-          : totals?.running ? `Counting: ${countedNow} of ${totals.target} days${busy ? ". The indexer is busy. Trying again." : ""}`
-          : totals ? `Counted ${totals.target} UTC days. Days are UTC days; the last 7 and 30 days include today.` : "Counting the days…"}
+          : totals?.running ? `Counting: ${countedNow} of ${totals.target} ${totals.target === 1 ? "day" : "days"}${busy ? ". The indexer is busy. Trying again." : ""}`
+          : totals ? `Counted ${totals.target} UTC ${totals.target === 1 ? "day" : "days"}. Days are UTC days; the last 7 and 30 days include today.` : "Counting the days…"}
       {!totalsError && totals && !totals.running && since && !since.complete && <> <button type="button" className="text-link" disabled={recounting} onClick={() => setDepth(value => value + MORE_DAYS)}>Count more</button></>}
     </p>
     <ReadStatus state={list.state} retry={list.retry} reading="Reading the blocks…" busyNow={busy} />

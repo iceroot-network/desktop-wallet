@@ -114,7 +114,7 @@ export function useImportLookup(resolve: Resolve | undefined, check: AccountOper
       const problem = answer?.problem ?? check(address);
       // Keep the earlier comparison until the form can display any change to the user.
       if (name && !problem && session && !session.holders.has(name)) session.holders.set(name, address);
-      return { address, problem };
+      return { address, problem, unavailable: answer?.unavailable };
     });
   };
 }

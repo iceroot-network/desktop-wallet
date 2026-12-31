@@ -103,7 +103,8 @@ function RankChart({ rounds }: { rounds: readonly RoundEntry[] }) {
   const path = points.map((point, index) => index === 0 ? `M${point.x} ${point.y}` : `H${point.x} V${point.y}`).join(" ");
   const first = points[0]!;
   const lastPoint = points[points.length - 1]!;
-  const label = `Rank over ${points.length} rounds, round ${first.round} to round ${lastPoint.round}: from rank ${first.rank} to rank ${lastPoint.rank}. Rank 1 is at the top. The table below has every figure.`;
+  const label = points.length === 1 ? `Rank ${first.rank} in round ${first.round}. The table below has every figure.`
+    : `Rank over ${points.length} rounds, round ${first.round} to round ${lastPoint.round}: from rank ${first.rank} to rank ${lastPoint.rank}. Rank 1 is at the top. The table below has every figure.`;
   return <svg className="validator-chart" viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`} role="img" aria-label={label}>
     <path d={path} fill="none" stroke="currentColor" strokeWidth="2" />
     {points.map(point => <circle key={point.round} cx={point.x} cy={point.y} r="3.5" stroke="currentColor" strokeWidth="2" fill={point.withinSeatLimit ? "currentColor" : "none"} />)}
