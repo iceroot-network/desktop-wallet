@@ -223,13 +223,21 @@ function endlessList(why: string, details: Json = {}): never {
 /**
  * Every active validator the relay lists, with the guards of the directory read: a page with more entries than asked for,
  * a next cursor that does not move forward, an empty page or a page with no new name that still points on, and more than
- * `MAX_VOTING` validators are each refused, so a relay cannot keep the read going (at most 21 pages are asked for). The
+ * `MAX_VOTING` validators are each refused, so a relay cannot keep the read going (at most 21 pages for one read). The
  * first entry of each name is kept.
+ *
+ * Ranks can change between two pages, so a validator can be missed. A list with fewer or more names than the relay counts
+ * is read once more. If it is still not whole, it is refused.
  *
  * Use the receiving relay's verdict for each validator (api.md 4.14). Its pool can count activity outside
  * the displayed attestation window. Only fall back to seat and attestation data without a boolean verdict.
  */
 export async function readVotingValidators(reader: HeartwoodReader): Promise<VoteCandidate[]> {
+  return await readVotingList(reader) ?? await readVotingList(reader) ?? endlessList("not-whole");
+}
+
+/** One read of the list. Null when the relay counts another number of validators than it listed. */
+async function readVotingList(reader: HeartwoodReader): Promise<VoteCandidate[] | null> {
   const candidates: VoteCandidate[] = [];
   const checkSeat: VoteCandidate[] = [];
   const seen = new Set<string>();
@@ -263,7 +271,10 @@ export async function readVotingValidators(reader: HeartwoodReader): Promise<Vot
       candidate.noAttestation = ranking["seated"] === true;
       checkSeat.push(candidate);
     }
-    if (page["next_offset"] == null) break;
+    if (page["next_offset"] == null) {
+      if (page["total_count"] != null && count(page["total_count"], "total_count") !== seen.size) return null;
+      break;
+    }
     const next = count(page["next_offset"], "next_offset");
     if (next <= offset) endlessList("cursor-not-forward", { offset });
     if (seen.size === before) endlessList(entries.length === 0 ? "empty-page" : "no-new-name", { offset });

@@ -157,3 +157,27 @@ test("a repeated name keeps its first entry and a long honest list is read to it
   expect(validators.filter(item => item.address === "other")).toHaveLength(0);
   expect(calls.filter(call => call.route === "/validator/list")).toHaveLength(11);
 });
+
+test.each([
+  { changes: 0, reads: 1 },
+  { changes: 1, reads: 2 },
+])("a list whose ranks change between the pages of $changes reads is whole after $reads", async ({ changes, reads }) => {
+  const ranked = Array.from({ length: 101 }, (_, index) => attested(nameAt(index)));
+  const moved = [...ranked.slice(0, 99), ranked[100], ranked[99]];
+  let started = 0;
+  const { post, calls } = replay({ "/validator/list": ({ body }: Call) => {
+    const offset = body.offset as number;
+    if (offset === 0) started += 1;
+    const page = (offset > 0 && started <= changes ? moved : ranked).slice(offset, offset + 100);
+    return { validators: page, total_count: 101, next_offset: offset === 0 ? 100 : null };
+  } });
+  const validators = await readVotingValidators(readerFor(post));
+  expect(validators.map(item => item.name)).toEqual(ranked.map(item => item.name));
+  expect(calls.filter(call => call.route === "/validator/list")).toHaveLength(2 * reads);
+});
+
+test("a list that stays shorter than the relay's own count is refused after a second read", async () => {
+  const { post, calls } = replay({ "/validator/list": { validators: [attested("alder"), attested("birch")], total_count: 3, next_offset: null } });
+  await stopped(post);
+  expect(calls.filter(call => call.route === "/validator/list")).toHaveLength(2);
+});
