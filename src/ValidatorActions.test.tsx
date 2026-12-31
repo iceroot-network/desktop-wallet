@@ -12,6 +12,7 @@ import { PqError } from "./pqKeys";
 import { MAY_HAVE_BEEN_RECEIVED } from "./pqSentences";
 import { forgetUnresolved, holdUnresolved, unresolvedSend } from "./shared/wallet-ops/transferSession";
 import { CONSENSUS_ID, FILES, FUNDED_ADDRESS, NODE_ID, NODE_ID_KEY, ROOT, WINDOWS_FILES, notSent, pin, validatorPlatform } from "./test/validatorPlatform";
+import { askedOnLock } from "./onLock";
 
 afterEach(() => { cleanup(); forgetUnresolved(); });
 
@@ -540,6 +541,24 @@ test("a retained reward declaration cannot be retried while disconnected", async
   expect(screen.getByRole("button", { name: "Send again" })).toBe(retry);
   expect(retry.disabled).toBe(false);
   expect(base.command.mock.calls.filter(([name]) => name === "id_signed_submit")).toHaveLength(1);
+});
+
+test("a failed network check on Send again keeps the signed resignation", async () => {
+  const { props, command } = screenFor({ identity: asValidator, props: { status: "active" } });
+  const original = command.getMockImplementation()!;
+  command.mockImplementation(async (name, args) => {
+    if (name === "id_signed_submit") throw new PqError("Timeout", "No answer");
+    return original(name, args);
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Resign as a validator for now" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Review transaction" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Sign and send" }));
+  const retry = await screen.findByRole("button", { name: "Send again" });
+  vi.mocked(props.operations.requireIdentity).mockImplementationOnce(() => { throw new Error("The network is not confirmed."); });
+  fireEvent.click(retry);
+  await screen.findByText(/The network is not confirmed/);
+  // App keeps the page, and with it the signed transaction, only while the page asks for it.
+  expect(askedOnLock("keep")).toBe(true);
 });
 
 test("a tracked permanently resigned validator cannot declare a share", async () => {

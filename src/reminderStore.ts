@@ -6,6 +6,8 @@ export type ReminderScope = TrustedChain & { readonly sender: string; readonly w
 export type ReminderSnapshot = { readonly revision: string; readonly ids: readonly string[] };
 export type ReminderStore = {
   readonly current: () => boolean;
+  /** The vault session alone, for a store whose `current` also asks for a confirmed network. */
+  readonly open?: () => boolean;
   readonly list: () => Promise<ReminderSnapshot>;
   readonly record: (before: ReminderSnapshot, id: string) => Promise<{ snapshot: ReminderSnapshot; existed: boolean }>;
   readonly resolve: (before: ReminderSnapshot, id: string) => Promise<ReminderSnapshot>;

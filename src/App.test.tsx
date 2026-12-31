@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { forgetUnresolved, holdUnresolved, unresolvedSend } from "./shared/wallet-ops/transferSession";
+import { forgetUnresolved, holdUnresolved, TransferSession, unresolvedSend } from "./shared/wallet-ops/transferSession";
 import { StrictMode } from "react";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { Network, WatchEvent } from "./chainTypes";
@@ -9,13 +9,14 @@ import { NodeUnavailable, WrongPasswordOrCorrupt } from "./test/chainErrors";
 import { nextPhrase } from "./test/phrases";
 import { addressFor, keyOf } from "./test/addresses";
 import { KEYSTORE, KEYSTORE_PHRASE } from "./test/keystore";
-import { testOperationScreen } from "./test/operationScreen";
+import { pin, testOperationScreen, testReminders } from "./test/operationScreen";
 import App, { DESCRIPTION_GAP_PX } from "./App";
 import { DEVICE_SETTINGS } from "./deviceSettings";
 import { WalletErrorBoundary } from "./WalletErrorBoundary";
 import upgradeVault from "./test/fixtures/upgrade-0.1.10/vault-payload.json";
 import { LOCK_MINUTES, lockMs } from "./autoLock";
 import { DESCRIPTION_DELAY_MS } from "./DescribedButton";
+import { identityChecked } from "./lifecycle";
 import { anyOpen, lockAll, subscribeLocks } from "./keys";
 import { useOnLock } from "./onLock";
 import { holdKey, isHeld } from "./test/openKey";
@@ -1190,6 +1191,49 @@ test.each(["receipt", "retry", "submitting", "unsigned", "another chain"] as con
     } finally { release(); }
   },
 );
+
+test("a burn without an answer survives Send again while offline and is repeated after reconnecting", async () => {
+  const [held] = recordedAddresses();
+  const { props, command } = testOperationScreen({ kind: "burn", operation: { amount: "1000000000000000000" } });
+  const recorded = command.getMockImplementation()!;
+  let requests = 0;
+  command.mockImplementation(async (name, args) => {
+    if (name === "id_signed_submit" && ++requests === 1) throw new PqError("Timeout", "No answer");
+    return recorded(name, args);
+  });
+  let live!: Network;
+  const profile = testReminders([], held);
+  Object.assign(profile.store, { open: () => true, current: () => identityChecked(live) });
+  operationsOf.fake = () => ({
+    ...props.operations,
+    requireIdentity: () => { if (!identityChecked(live)) throw new Error("Confirm the network before using wallet operations."); },
+    session: (onSent: () => void) => new TransferSession({
+      platform: { command: async <T,>(name: string, args: Record<string, unknown>) => await command(name, args) as T, lockSettled: vi.fn() },
+      reminders: profile.open(), pin, profileId: "profile", wallet: { address: held }, keyHandle: () => 2, addressCheck: () => null, reader: null, onSent,
+    }),
+  });
+  const { net: opened, node, report, fail } = await heldProfileOnSwitchableNode();
+  live = opened;
+  const detail = await openWalletActions("Main");
+  fireEvent.click(detail.getByRole("button", { name: "Burn" }));
+  fireEvent.change(await screen.findByLabelText(/^Amount in/), { target: { value: "1" } });
+  await vi.waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" }).disabled).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Sign and send" }));
+  await screen.findByRole("button", { name: "Send again" });
+
+  await fail();
+  fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+  await screen.findByText(/Confirm the network before using wallet operations/);
+  expect(requests).toBe(1);
+
+  node.state = "up";
+  report(blockEvent());
+  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+  fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+  await vi.waitFor(() => expect(requests).toBe(2));
+  expect(command.mock.calls.filter(([name]) => name === "id_draft_sign")).toHaveLength(1);
+});
 
 test("registering a validator from the app shows the node's commands with the chain's lowercase network id, never the display label", async () => {
   const [held] = recordedAddresses();

@@ -125,6 +125,40 @@ test("a failed or mismatching save prevents transmission and preserves earlier r
   expect(network).not.toHaveBeenCalled();
 });
 
+test("a request that never started leaves the record of another profile's earlier request", async () => {
+  const { gate } = fixture();
+  const { state, store, check } = fixture();
+  await gate.review(form);
+  await expect(send(gate, a, async () => { throw timeout; })).rejects.toBe(timeout);
+  // The same wallet in a second profile repeats the payment. The connection check fails while its record is saved.
+  let connected = true;
+  const second = new TransactionReminders({ ...identity, profileId: "second" }, { ...store, open: () => state.active, current: () => state.active && connected }, check);
+  await second.checkAgain();
+  expect(second.acknowledge(form)).toBe(true);
+  expect(await second.review(form)).toBe(true);
+  const save = store.record.getMockImplementation()!;
+  store.record.mockImplementationOnce(async (before, id) => { connected = false; return save(before, id); });
+  const network = vi.fn(async () => ({ id: a }));
+  expect(await send(second, a, network)).toEqual({ signed: true, sent: false });
+  expect(network).not.toHaveBeenCalled();
+  expect(state.ids).toEqual([a]);
+});
+
+test.each(["new", "earlier"])("a connection check that fails during the save leaves only a reminder of an earlier request (%s)", async record => {
+  const { gate, store, state } = fixture(record === "earlier" ? [a, b] : [b]);
+  let connected = true;
+  Object.assign(store, { open: () => state.active, current: () => state.active && connected });
+  const network = vi.fn(async () => ({ id: a }));
+  await gate.checkAgain();
+  expect(gate.acknowledge(form)).toBe(true);
+  expect(await gate.review(form)).toBe(true);
+  const save = store.record.getMockImplementation()!;
+  store.record.mockImplementationOnce(async (before, id) => { connected = false; return save(before, id); });
+  expect(await send(gate, a, network)).toEqual({ signed: true, sent: false });
+  expect(network).not.toHaveBeenCalled();
+  expect(state.ids).toEqual(record === "earlier" ? [a, b] : [b]);
+});
+
 test("the signed ID must match and a lock during the write never sends from a replacement session", async () => {
   const { gate, store, state } = fixture();
   const network = vi.fn(async () => ({ id: a }));
