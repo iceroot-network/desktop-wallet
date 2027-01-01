@@ -292,19 +292,49 @@ export async function readAuthorityAssetsFrom(reader: HeartwoodReader, address: 
   }
 }
 
+const utf8Encoder = new TextEncoder();
+
+function exitMemo(value: unknown): string {
+  const memo = rec(value, 'memo');
+  const memoText = text(memo['text'], 'memo.text');
+  const memoHex = text(memo['hex'], 'memo.hex');
+  const bytes = utf8Encoder.encode(memoText);
+  if (memoHex.length !== bytes.length * 2 || !/^[0-9a-f]*$/.test(memoHex)) bad('memo.hex');
+  for (let i = 0; i < bytes.length; i += 1) {
+    if (Number.parseInt(memoHex.slice(i * 2, i * 2 + 2), 16) !== bytes[i]) bad('memo.text');
+  }
+  return memoText;
+}
+
 export type AssetExit = { readonly id: string; readonly height: number; readonly sender: string; readonly amount: bigint; readonly destination: string };
 /** What left the chain through the exit of an asset: the amounts and the destinations their memos name (the chain checks none). */
 export async function readAssetExits(reader: HeartwoodReader, id: string): Promise<{ readonly migratedOut: bigint; readonly exits: AssetExit[] }> {
+  if (!/^[0-9a-f]{64}$/.test(id)) throw new Error('An asset id is 64 digits, 0 to 9 and a to f.');
   const answer = await ask(reader, 'relay', '/asset/exits', { asset_id: id, offset: 0, limit: 50 });
-  const exits = list(answer['exits'], 'exits').map((entry): AssetExit => {
+  if (hash(answer['asset_id'], 'asset_id') !== id) bad('asset_id');
+  const migratedOut = units(answer['migrated_out'], 'migrated_out');
+  const entries = list(answer['exits'], 'exits');
+  const total = answer['total_count'] === undefined ? undefined : count(answer['total_count'], 'total_count');
+  if (entries.length > 50 || (total !== undefined && total < entries.length)) bad('exits');
+  if (total !== undefined) {
+    const next = entries.length < total ? entries.length : null;
+    if ((answer['next_offset'] ?? null) !== next || (next !== null && entries.length === 0)) bad('next_offset');
+  }
+  let listed = 0n;
+  const exits = entries.map((entry): AssetExit => {
     const item = rec(entry, 'exits[]');
-    const memo = rec(item['memo'], 'memo');
+    const amount = units(item['amount'], 'amount');
+    listed += amount;
     return {
-      id: hash(rec(item['transaction_identifier'], 'transaction_identifier')['hash'], 'hash'), height: count(item['height'], 'height'),
-      sender: text(item['sender'], 'sender'), amount: units(item['amount'], 'amount'), destination: text(memo['text'], 'memo.text'),
+      id: hash(rec(item['transaction_identifier'], 'transaction_identifier')['hash'], 'hash'),
+      height: count(item['height'], 'height'),
+      sender: text(item['sender'], 'sender'),
+      amount,
+      destination: exitMemo(item['memo']),
     };
   });
-  return { migratedOut: units(answer['migrated_out'], 'migrated_out'), exits };
+  if (listed > migratedOut || (total === entries.length && listed !== migratedOut)) bad('migrated_out');
+  return { migratedOut, exits };
 }
 
 // ---- locks ----------------------------------------------------------------------------------------

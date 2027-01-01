@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vitest";
 import { ROOT_REF, authorityRequest, burnAssetRequest, htlcClaimRequest, htlcLockRequest, htlcRefundRequest, soonestUnlock, swapTakerRequest, timeLockClaimRequest, timeLockTransferRequest, type AssetRef } from "./assetOps";
 import { incomingLockRowsFrom } from "./activityRows";
-import { readAccountLocksFrom, readCreatedAssetsFrom, readLock } from "./chainReads";
+import { readAccountLocksFrom, readAssetExits, readCreatedAssetsFrom, readLock } from "./chainReads";
 import { describeTransaction } from "./activityDetail";
 import { PreSignRefusal, guarded } from "./requestGuards";
 import { ChainError, type HeartwoodReader } from "./shared/wallet-ops/heartwood";
@@ -687,4 +687,35 @@ test("Activity stops incoming lock reads between pages and before looking up a t
   });
   await expect(incomingLockRowsFrom(reader, OWN, 10, "ROOT", reader, () => stopped)).rejects.toMatchObject({ name: "AbortError" });
   expect(search).not.toHaveBeenCalled();
+});
+
+test("readAssetExits verifies memo hex bytes against memo text, asset_id, and migrated_out consistency", async () => {
+  const answer = (over: Record<string, unknown> = {}) => ({
+    asset_id: TNY.id,
+    migrated_out: "40",
+    total_count: 1,
+    next_offset: null,
+    exits: [{
+      transaction_identifier: { hash: LOCK },
+      height: 2,
+      sender: OWN,
+      amount: "40",
+      memo: { text: "é\n", hex: "c3a90a" },
+    }],
+    ...over,
+  });
+  const ok = await readAssetExits(chain({ root: 0n, tny: 0n }, { "/asset/exits": () => answer() }), TNY.id);
+  expect(ok.migratedOut).toBe(40n);
+  expect(ok.exits).toEqual([{ id: LOCK, height: 2, sender: OWN, amount: 40n, destination: "é\n" }]);
+
+  for (const invalid of [
+    answer({ exits: [{ transaction_identifier: { hash: LOCK }, height: 2, sender: OWN, amount: "40", memo: { text: "attacker", hex: "76696374696d" } }] }),
+    answer({ exits: [{ transaction_identifier: { hash: LOCK }, height: 2, sender: OWN, amount: "40", memo: { text: "ab" } }] }),
+    answer({ exits: [{ transaction_identifier: { hash: LOCK }, height: 2, sender: OWN, amount: "40", memo: { text: "é", hex: "C3A9" } }] }),
+    answer({ asset_id: "ff".repeat(32) }),
+    answer({ migrated_out: "99" }),
+    answer({ total_count: 2, next_offset: null }),
+  ]) {
+    await expect(readAssetExits(chain({ root: 0n, tny: 0n }, { "/asset/exits": () => invalid }), TNY.id)).rejects.toMatchObject({ code: "bad-answer" });
+  }
 });
