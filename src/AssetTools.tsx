@@ -56,6 +56,7 @@ export function CreateAsset({ onManageAsset, ...props }: DataProps & { onManageA
   const set = (change: Partial<typeof form>) => setForm(before => ({ ...before, ...change }));
   const nameProblem = assetNameProblem(form.name);
   const symbolProblem = assetSymbolProblem(form.symbol);
+  const symbolField = useWholePaste(form.symbol, symbol => set({ symbol }), 200);
   const decimalField = useWholePaste(form.decimals, decimals => set({ decimals }), 2);
   const hashField = useWholePaste(form.metadataHash, metadataHash => set({ metadataHash }), 64);
   const metaProblem = hashField.problem ? null : metadataProblem(form.metadataUri, form.metadataHash);
@@ -74,7 +75,7 @@ export function CreateAsset({ onManageAsset, ...props }: DataProps & { onManageA
     } : undefined}>
     <p className="flow-note">A native asset has a fixed supply. You hold its authority and can change its document or hand the authority on. The supply cannot increase.</p>
     <Field label="Asset name" value={form.name} onChange={name => set({ name })} problem={form.name ? nameProblem : null} />
-    <Field label="Symbol" value={form.symbol} onChange={symbol => set({ symbol })} problem={form.symbol ? symbolProblem : null} />
+    <Field label="Symbol" {...symbolField} problem={form.symbol ? symbolProblem : symbolField.problem} />
     <Field label="Decimals" {...decimalField} inputMode="numeric" />
     <Field label="Whole supply" value={form.supply} onChange={supply => set({ supply })} maxLength={60} inputMode="decimal" placeholder="0" />
     <h3>Initial distribution (optional)</h3>
