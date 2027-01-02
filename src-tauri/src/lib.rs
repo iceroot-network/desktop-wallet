@@ -5775,8 +5775,18 @@ fn profile_migrate_wallet_in(
         &profile_json,
         &keystore,
         old_password.copy_bytes(),
-        profile_password,
+        profile_password.clone(),
     )
+    .or_else(|error| {
+        // An earlier try may have written the keystore and then failed to save the vault.
+        tauri_plugin_iceroot::change_keystore_password_for_profile(
+            &profile_json,
+            &keystore,
+            profile_password.clone(),
+            profile_password,
+        )
+        .map_err(|_| error)
+    })
     .map_err(VaultError::from_plugin)?;
 
     let _guard = persistence_guard(lock)?;
@@ -11446,6 +11456,92 @@ mod tests {
         assert!(after_remove.profiles.is_empty());
         assert!(!vault_file_path(&data_dir, "leg-1").unwrap().exists());
         assert!(!profile_keystore_dir(&ks_root, "leg-1").unwrap().exists());
+    }
+
+    /// "Update wallet" writes the keystore before the vault. When the vault cannot be written, the next
+    /// try with the same earlier password finishes the work; a wrong password is refused as before.
+    #[cfg(unix)]
+    #[test]
+    fn a_wallet_update_that_stopped_before_the_vault_was_saved_can_be_finished() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let ks_root = dir.path().join("local");
+        fs::create_dir_all(&data_dir).unwrap();
+        let lock = PersistenceLock(Arc::new(Mutex::new(())));
+        let vault = Arc::new(Mutex::new(VaultSession::default()));
+        let mut legacy = user_profile("leg-2");
+        let profile_json = pq_profile_json(&legacy.network).unwrap();
+        let chosen_pw = "unified profile pass 2026";
+        let other_pw = "separate legacy pass 2026";
+        for (id, phrase, password) in [
+            ("w-match", TEST_PHRASE_A, chosen_pw),
+            ("w-diff", TEST_PHRASE_B, other_pw),
+        ] {
+            let sealed = tauri_plugin_iceroot::seal_typed_for_profile(
+                &profile_json,
+                secret_of(phrase),
+                tauri_plugin_iceroot::Zeroizing::new(password.as_bytes().to_vec()),
+            )
+            .unwrap();
+            write_keystore(&ks_root, "leg-2", id, &sealed.keystore).unwrap();
+            legacy.wallets.push(WalletReference {
+                id: id.into(),
+                name: id.into(),
+                kind: WalletKind::Phrase,
+                address: sealed.address,
+                created_at: "2026-12-08T00:00:00.000Z".into(),
+                index: Some(0),
+                public_key: Some(sealed.public_key),
+                first_address: None,
+                selection: None,
+                icon: None,
+                alerts: None,
+            });
+        }
+        let v2_state = AppState {
+            version: 2,
+            theme: Theme::Dark,
+            user_profiles: vec![legacy],
+        };
+        let v2_bytes = serde_json::to_vec_pretty(&v2_state).unwrap();
+        fs::write(data_dir.join(STATE_FILE_NAME), v2_bytes).unwrap();
+        let began = profile_migrate_begin_in(
+            &data_dir,
+            &ks_root,
+            &lock,
+            &vault,
+            "leg-2",
+            secret_of(chosen_pw),
+        )
+        .unwrap();
+        assert_eq!(began.remaining_legacy_wallet_ids, ["w-diff"]);
+
+        let update = |password: &str| {
+            profile_migrate_wallet_in(
+                &data_dir,
+                &ks_root,
+                &lock,
+                &vault,
+                "leg-2",
+                "w-diff",
+                secret_of(password),
+            )
+            .map(|done| done.remaining_legacy_wallet_ids)
+            .map_err(|error| error.message)
+        };
+        let wrong = update("a wrong password 2026").unwrap_err();
+        assert!(wrong.contains("did not open"), "{wrong}");
+
+        let vaults = vault_file_path(&data_dir, "leg-2").unwrap();
+        let vaults = vaults.parent().unwrap();
+        fs::set_permissions(vaults, fs::Permissions::from_mode(0o500)).unwrap();
+        let stopped = update(other_pw);
+        fs::set_permissions(vaults, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(stopped.is_err());
+
+        assert_eq!(update(other_pw), Ok(vec![]));
     }
 
     #[test]
