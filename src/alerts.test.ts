@@ -834,3 +834,26 @@ test("transferAlert ignores custom native asset transfers for ROOT-denominated a
   const customRecord = { ...arrived(), asset: { id: "a".repeat(64), symbol: "GOLD", decimals: 2 } };
   expect(transferAlert(customRecord, MAIN_TARGET())).toBeNull();
 });
+
+// The first answer of the indexer is behind the starting block, and the balance does not move while it catches up.
+test.each(["empty", "one page behind"] as const)("an old transfer the indexer adds late is not a new alert (first answer: %s)", async mode => {
+  const history = fakeHistory();
+  let indexed = read.height - (mode === "empty" ? 6n : 3n);
+  const lagging = { ...history, read: async (address: string, page = 1) => ({ ...await history.read(address, page), indexedHeight: indexed }) };
+  const { reader: alerting, alerts } = reader(lagging);
+  const oldest = { ...sent, block: { ...sent.block!, height: read.height - 5n } };
+  const old = { ...arrived(), block: { ...funding.block!, height: read.height - 1n } };
+  history.pages.set(MAIN, mode === "empty" ? [] : [oldest]);
+  try {
+    alerting.update(read, [MAIN_TARGET()]);
+    await flush();
+    expect(alerts).toEqual([]);
+    // The indexer has caught up. Then a new payment arrives.
+    indexed = read.height + 3n;
+    const payment = { ...arrived(), id: "cd".repeat(32), block: { ...funding.block!, height: read.height + 3n } };
+    history.pages.set(MAIN, [payment, old, oldest]);
+    alerting.update({ ...moved(1n), height: read.height + 3n }, [MAIN_TARGET()]);
+    await flush();
+    expect(alerts.flat().map(item => item.key)).toEqual([`${payment.id}:w1`]);
+  } finally { alerting.stop(); }
+});

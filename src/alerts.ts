@@ -219,6 +219,8 @@ export function createAlertReader(read: (address: string, page: number) => Promi
     seen: Set<string> | null;
     /** Keep the starting boundary when a limited or delayed initial scan found no confirmed record. */
     floor: bigint | null;
+    /** The block the first answer reached, when that is before the starting block: what lies between them arrives later and is not new. */
+    behind: bigint | null;
     /** A delayed lookup to resume at the next checked wallet update, without resetting its budget. */
     retry: { state: string; late: number; height: bigint } | null;
     /** The failure of this wallet's newest read, numbered in the order failures happened. */
@@ -270,7 +272,10 @@ export function createAlertReader(read: (address: string, page: number) => Promi
       const before = entry.seen;
       const changed = state !== entry.startState;
       if (!before && !confirmed.length && (limited || changed)) entry.floor = entry.startHeight;
-      const fresh = before ? confirmed : confirmed.filter(record => record.block!.height > entry.startHeight);
+      if (!before && indexedHeight !== undefined && indexedHeight < entry.startHeight) entry.behind = indexedHeight;
+      // A record after this block, up to the starting block, is from before the start.
+      const known = before ? entry.behind : 0n;
+      const fresh = confirmed.filter(({ block }) => known === null || block!.height <= known || block!.height > entry.startHeight);
       const seen = before ?? new Set<string>();
       for (const record of confirmed) { seen.delete(record.id); seen.add(record.id); }
       for (const id of seen) { if (seen.size <= SEEN_LIMIT) break; seen.delete(id); }
@@ -342,7 +347,7 @@ export function createAlertReader(read: (address: string, page: number) => Promi
         const state = `${view.balance}:${view.info.nonce}`;
         const entry = followed.get(target.address) ?? {
           target, startHeight: data.height, startState: state, state: null, recheck: null, scanning: null,
-          seen: null, floor: null, retry: null, failure: null, reads: newestOnly(), timer: null,
+          seen: null, floor: null, behind: null, retry: null, failure: null, reads: newestOnly(), timer: null,
         };
         entry.target = target;
         followed.set(target.address, entry);
