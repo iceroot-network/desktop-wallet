@@ -449,7 +449,9 @@ test.each(["with", "without"])("a refused take allows a new review %s a resolved
   if (prior === "with") f.state.saved = { ...receipt, expiryHeight: tip.index - 10, offerId: "4".repeat(64), transactionId: "5".repeat(64) };
   const draft = await f.prepare();
   f.state.submitError = new PqError("NotSent", "Refused", { refusal: "offer_nonce_mismatch" });
-  await expect(draft.execute!(() => {}, f.record)).resolves.toEqual({ transactionId, offerId, status: "refused" });
+  const reasons: string[] = [];
+  await expect(draft.execute!(() => {}, f.record, reason => { reasons.push(reason); })).resolves.toEqual({ transactionId, offerId, status: "refused" });
+  expect(reasons).toEqual(["Refused"]);
   await draft.dispose();
   expect(f.events.slice(-5)).toEqual(["record", "id_signed_submit", "clear", "id_signed_release", "id_link_close"]);
   expect(f.state.saved).toBeNull();

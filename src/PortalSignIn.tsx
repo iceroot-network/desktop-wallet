@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Flow } from "./Flow";
 import { subscribeLocks } from "./keys";
 import { useOnLock } from "./onLock";
-import { pqKeyFor, walletUpdateHint, type PqKey } from "./pqKeys";
+import { PqError, pqErrorText, pqKeyFor, walletUpdateHint, type PqKey } from "./pqKeys";
 import type { AccountOperations } from "./walletOperations";
 
 const ORIGIN = "https://validators.iceroot.com";
@@ -90,7 +90,8 @@ export function PortalSignIn({ operations, onExit }: { operations: AccountOperat
         if (!operations.isUnlocked()) await operations.unlock(() => active.current && open);
         if (active.current && open) setKey(heldKey(operations));
       } catch (reason) {
-        if (active.current && open) setError(walletUpdateHint(reason) ?? "Unlock your signing wallet on IceRoot Testnet and try again.");
+        const fallback = "Unlock your signing wallet on IceRoot Testnet and try again.";
+        if (active.current && open) setError(walletUpdateHint(reason) ?? (reason instanceof PqError ? pqErrorText(reason, fallback) : fallback));
       }
     }
     if (!key) void start();

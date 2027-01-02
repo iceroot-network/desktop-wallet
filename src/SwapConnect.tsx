@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { subscribeLocks } from "./keys";
-import { walletUpdateHint } from "./pqKeys";
+import { PqError, pqErrorText, walletUpdateHint } from "./pqKeys";
 import { Confirm, Facts, Note, Section, type DataProps } from "./requestKit";
 import { LOOK_ALIKE_CONFIRM, lookAlikeWarning, valueText } from "./shared/wallet-ops/assetText";
 import { exactAmount } from "./shared/wallet-ops/pqOperations";
-import { assertDeadline, SWAP_ORIGIN, SwapSession, type SwapRequest } from "./swapProtocol";
+import { assertDeadline, SWAP_ORIGIN, SwapError, SwapSession, type SwapRequest } from "./swapProtocol";
 import { loadReceipt, trackReceipt, type SwapReceipt } from "./swapReceipt";
 import { safeText } from "./walletData";
 import { prepareSwap, requireSwapNetwork, SwapRefusal, type SwapReview, type Trade } from "./swapTrade";
@@ -146,8 +146,9 @@ export function SwapConnect({ operations, onChanged, onExit }: DataProps) {
     } catch (error) {
       if (job.active()) {
         session.cancel();
-        setProblem(walletUpdateHint(error) ?? (error instanceof SwapRefusal ? error.message
-          : "Could not verify this Desktop link or its live terms. Check Testnet and the original tab, then request a new link."));
+        const general = "Could not verify this Desktop link or its live terms. Check Testnet and the original tab, then request a new link.";
+        setProblem(walletUpdateHint(error) ?? (error instanceof SwapRefusal || error instanceof SwapError ? error.message
+          : error instanceof PqError ? pqErrorText(error, general, "tROOT") : general));
       }
     } finally { job.end(); }
   }
@@ -158,6 +159,7 @@ export function SwapConnect({ operations, onChanged, onExit }: DataProps) {
     const { request, shown } = review;
     let started = false;
     let refused = false;
+    let why = "";
     try {
       if (!approve) {
         await session.deny(request);
@@ -171,7 +173,7 @@ export function SwapConnect({ operations, onChanged, onExit }: DataProps) {
         const execute = fresh.execute;
         await session.approve(request, execute && (async assertCurrent => {
           started = true;
-          const result = await execute(assertCurrent, saved => { if (job.active()) setReceipt(saved); });
+          const result = await execute(assertCurrent, saved => { if (job.active()) setReceipt(saved); }, reason => { if (reason) why = ` ${reason}`; });
           refused = "status" in result && result.status === "refused";
           if (refused && job.active()) setReceipt(null);
           return result;
@@ -180,13 +182,13 @@ export function SwapConnect({ operations, onChanged, onExit }: DataProps) {
       if (!job.active()) return;
       setNotice(request.method === "connectSwap" ? "Connected. Compare the address on Swap with the wallet below."
         : request.method === "signSwapOffer" ? "Signed offer sent to Swap. Return to the original tab."
-        : refused ? "The node refused this take. You can review another offer on Swap."
+        : refused ? `The node refused this take.${why} You can review another offer on Swap.`
         : "Receipt sent to Swap. Check the latest take below for settlement.");
     } catch (error) {
       if (!job.active()) return;
       session.cancel();
       if (refused) {
-        setProblem("The node refused this take. Swap did not confirm the reply. You can review another offer.");
+        setProblem(`The node refused this take.${why} Swap did not confirm the reply. You can review another offer.`);
         return;
       }
       setProblem(started
