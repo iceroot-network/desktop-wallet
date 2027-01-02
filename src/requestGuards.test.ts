@@ -368,6 +368,7 @@ test("a hash lock with final expiry is refused at review and before a new signat
   const { platform, asked } = plugin({ kind: "htlc-claim", operation: { asset: TNY.id, lockId: LOCK, secret: "a5".repeat(32) } });
   const item = {
     lock_id: LOCK, state: "open", kind: "htlc", sender: FIRST, recipient: OWN, amount: "10",
+    hash_lock: "cc".repeat(32),
     currency: { symbol: TNY.symbol, decimals: TNY.decimals, metadata: { asset_id: TNY.id } }, expiry_height: 40, expiry_final: true,
   };
   const request = guarded(htlcClaimRequest(platform, TNY, LOCK, "a5".repeat(32), ""),
@@ -383,7 +384,7 @@ test("a hash lock with final expiry is refused at review and before a new signat
 });
 
 test("a claim of a lock that is not there, is closed or is of the other kind is refused before it is drafted", async () => {
-  const lock = (state: string, kind = "htlc") => ({ lock: { ...lockTerms, kind, state, expiry_height: 99, expiry_final: false } });
+  const lock = (state: string, kind = "htlc") => ({ lock: { ...lockTerms, kind, state, ...(kind === "time-lock" ? { unlock_slot: 100 } : {}), expiry_height: 99, expiry_final: false } });
   const missing = () => { throw new ChainError("refused", "The node refused the request.", { status: 404, nodeCode: "lock_not_found" }); };
   const claim = () => htlcClaimRequest(plugin({}).platform, TNY, LOCK, "a5".repeat(32), "");
   const refuse = (route: (body: Record<string, unknown>) => unknown) => refusal(guarded(claim(), readOn(chain({ root: ROOT(1), tny: 0n }, { "/lock": route })), OWN).build(link, 9));
@@ -471,7 +472,7 @@ test("the open locks sent to an account are traced to the transactions that open
   const second = "2b".repeat(32);
   const third = "3c".repeat(32);
   const created = new Map([[LOCK, LOCK], [second, LOCK], [third, third]]);
-  const locks = [LOCK, second, third].map(id => ({ lock_id: id, kind: id === third ? "htlc" : "time-lock", role: "recipient", currency: { symbol: "TNY", decimals: 0, metadata: { asset_id: TNY.id } }, amount: "5", sender: FIRST, recipient: OWN, claimable_now: false }));
+  const locks = [LOCK, second, third].map(id => ({ lock_id: id, kind: id === third ? "htlc" : "time-lock", ...(id === third ? { hash_lock: "bb".repeat(32), expiry_height: 900 } : { unlock_slot: 5_000 }), role: "recipient", currency: { symbol: "TNY", decimals: 0, metadata: { asset_id: TNY.id } }, amount: "5", sender: FIRST, recipient: OWN, claimable_now: false }));
   const search = vi.fn((body: Record<string, unknown>) => {
     const id = (body["transaction_identifier"] as { hash: string }).hash;
     const item = id === third
@@ -482,7 +483,7 @@ test("the open locks sent to an account are traced to the transactions that open
   const reader = chain({ root: 0n, tny: 0n }, {
     "/network/configuration": () => ({ epoch_unix: 1_700_000_000, milestone: { blockTime: 8 }, seedbed: {} }),
     "/account/locks": () => ({ locks }),
-    "/lock": body => ({ lock: { lock_id: body["lock_id"], kind: "time-lock", state: "open", created: { transaction_identifier: { hash: created.get(body["lock_id"] as string) }, height: 12 } } }),
+    "/lock": body => ({ lock: { lock_id: body["lock_id"], kind: "time-lock", unlock_slot: 5_000, state: "open", created: { transaction_identifier: { hash: created.get(body["lock_id"] as string) }, height: 12 } } }),
     "/search/transactions": search,
   });
   const rows = await incomingLockRowsFrom(reader, OWN);
@@ -508,7 +509,7 @@ test("an offer requires a verified balance covering the full amount", async () =
 const lockHash = (index: number) => index.toString(16).padStart(64, "0");
 function lockHistory(total: number, opening = (index: number) => index) {
   const locks = Array.from({ length: total }, (_, index) => ({
-    lock_id: lockHash(index + 1), kind: "time-lock", role: "recipient", currency: spent.amount.currency, amount: "10", sender: FIRST, recipient: OWN,
+    lock_id: lockHash(index + 1), kind: "time-lock", unlock_slot: 5000, role: "recipient", currency: spent.amount.currency, amount: "10", sender: FIRST, recipient: OWN,
   }));
   const search = vi.fn((body: Record<string, unknown>) => {
     const item = txItem("TIME_LOCK_TRANSFER", { asset_id: TNY.id, entries: [{ recipient: OWN, amount: "10", unlock_slot: 5000 }] });
@@ -516,7 +517,7 @@ function lockHistory(total: number, opening = (index: number) => index) {
   });
   const detail = vi.fn((body: Record<string, unknown>) => {
     const hash = lockHash(opening(parseInt(String(body["lock_id"]), 16)));
-    return { lock: { lock_id: body["lock_id"], kind: "time-lock", state: "open", created: { transaction_identifier: { hash } } } };
+    return { lock: { lock_id: body["lock_id"], kind: "time-lock", unlock_slot: 5000, state: "open", created: { transaction_identifier: { hash } } } };
   });
   const reader = chain({ root: 0n, tny: 0n }, {
     "/account/locks": body => {
