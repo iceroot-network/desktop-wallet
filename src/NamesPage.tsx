@@ -114,8 +114,11 @@ function NameFlow({ fees, ...props }: OperationScreenProps & { kind: NameAction;
   const { ticker } = props.operations;
   const name = useNameForm(kind, held);
   const field = useWholePaste(name.name, name.setName, 20);
+  const expiry = useWholePaste(name.expiry, name.setExpiry, 20);
   const existingExpiry = name.form.kind === "name-authorization" ? name.form.expiry : 0;
-  const expiryProblem = name.expiry !== "" && nameExpiryProblem(existingExpiry, height);
+  const expiryProblem = expiry.problem ?? (name.expiry === "" ? null
+    : !/^\d+$/.test(name.expiry) ? "Enter the block number using digits only."
+    : nameExpiryProblem(existingExpiry, height) ? PERMISSION_EXPIRY : null);
   const badName = kind === "name-register" && nameProblem(name.name.trim()) !== null;
 
   return <WalletOperationFlow {...props} title={actions[kind]} form={name.form} permissionHeight={height} ready={name.ready && !badName && !expiryProblem}>
@@ -150,8 +153,8 @@ function NameFlow({ fees, ...props }: OperationScreenProps & { kind: NameAction;
       </div>
       <dl className="flow-facts"><div><dt>{copy.name}</dt><dd>{held}</dd></div>{height !== undefined && <div><dt>Current block</dt><dd>{height.toLocaleString("en")}</dd></div>}</dl>
       <label className="field"><span>{copy.newHolderAddress}</span><input value={name.claimant} onChange={event => name.setClaimant(event.target.value)} autoComplete="off" spellCheck={false} /></label>
-      <label className="field"><span>{copy.expiry}</span><input value={name.expiry} onChange={event => name.setExpiry(event.target.value)} inputMode="numeric" aria-invalid={expiryProblem || undefined} /></label>
-      {expiryProblem && <p className="flow-error" role="alert">{PERMISSION_EXPIRY}</p>}
+      <label className="field"><span>{copy.expiry}</span><input value={expiry.value} onChange={event => expiry.onChange(event.target.value)} onPaste={expiry.onPaste} maxLength={expiry.maxLength} inputMode="numeric" aria-invalid={expiryProblem ? true : undefined} /></label>
+      {expiryProblem && <p className="flow-error" role="alert">{expiryProblem}</p>}
     </>}
   </WalletOperationFlow>;
 }
