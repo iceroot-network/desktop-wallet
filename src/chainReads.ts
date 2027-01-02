@@ -415,17 +415,27 @@ function parseLock(value: unknown): LockDetail {
   const state = text(lock['state'], 'state');
   if ((kind !== 'time-lock' && kind !== 'htlc') || (state !== 'open' && state !== 'claimed' && state !== 'refunded')) bad('lock');
   const optional = <T,>(value: unknown, read: (item: unknown) => T): T | null => (value == null ? null : read(value));
+  const unlockSlot = optional(lock['unlock_slot'], value => {
+    const slot = count(value, 'unlock_slot');
+    return slot <= 0xffffffff ? slot : bad('unlock_slot');
+  });
+  const hashLock = optional(lock['hash_lock'], value => hash(value, 'hash_lock'));
+  const expiryHeight = optional(lock['expiry_height'], value => {
+    const height = count(value, 'expiry_height');
+    return height <= 0xffffffff ? height : bad('expiry_height');
+  });
+  if (kind === 'time-lock' && unlockSlot === null) bad('unlock_slot');
+  if (kind === 'htlc' && (hashLock === null || expiryHeight === null)) {
+    bad(hashLock === null ? 'hash_lock' : 'expiry_height');
+  }
   return {
     id, kind, state,
     terms: lock['currency'] == null || lock['amount'] == null || lock['sender'] == null || lock['recipient'] == null
       ? null : lockTerms(lock),
-    unlockSlot: optional(lock['unlock_slot'], value => {
-      const slot = count(value, 'unlock_slot');
-      return slot <= 0xffffffff ? slot : bad('unlock_slot');
-    }),
+    unlockSlot,
     unlockTime: optional(lock['unlock_time'], value => count(value, 'unlock_time')),
-    hashLock: optional(lock['hash_lock'], value => hash(value, 'hash_lock')),
-    expiryHeight: optional(lock['expiry_height'], value => count(value, 'expiry_height')),
+    hashLock,
+    expiryHeight,
     expiryFinal: typeof lock['expiry_final'] === 'boolean' ? lock['expiry_final'] : null,
     secret: optional(lock['secret'], value => hash(value, 'secret')),
     createdBy: isRecord(lock['created']) && isRecord(lock['created']['transaction_identifier']) && typeof lock['created']['transaction_identifier']['hash'] === 'string' && /^[0-9a-f]{64}$/.test(lock['created']['transaction_identifier']['hash'])

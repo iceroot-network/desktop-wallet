@@ -367,6 +367,9 @@ test("creating an asset displays the 256-recipient capacity through 65 and 256 r
 
 const wireLock = (over: Record<string, unknown>) => ({
   lock_id: LOCK, kind: "time-lock", role: "recipient", amount: "500",
+  ...(over["kind"] === "htlc"
+    ? { hash_lock: "cc".repeat(32), expiry_height: 90 }
+    : { unlock_slot: 100 }),
   sender: over["role"] === "sender" ? FUNDED_ADDRESS : "tice1sender",
   recipient: over["role"] === "sender" ? "tice1recipient" : FUNDED_ADDRESS,
   currency: { symbol: "GOLD", decimals: 2, metadata: { asset_id: GOLD.id } }, claimable_now: false, ...over,

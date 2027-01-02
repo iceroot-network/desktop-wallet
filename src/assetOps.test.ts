@@ -669,6 +669,21 @@ test("a lock detail accepts the last unsigned slot but rejects an oversized one"
   await expect(detail(0x100000000)).rejects.toBeInstanceOf(ChainError);
 });
 
+test("a lock detail validates expiry_height bounds and required kind fields while allowing missing terms", async () => {
+  const htlc = (extra: Record<string, unknown>) => readLock(reader({
+    "/lock": { lock: { lock_id: LOCK, kind: "htlc", state: "open", ...extra } },
+  }), LOCK);
+  const valid = await htlc({ hash_lock: "aa".repeat(32), expiry_height: 0xffffffff });
+  expect(valid.expiryHeight).toBe(0xffffffff);
+  expect(valid.terms).toBeNull();
+  await expect(htlc({ hash_lock: "aa".repeat(32), expiry_height: 0x100000000 })).rejects.toBeInstanceOf(ChainError);
+  await expect(htlc({ expiry_height: 100 })).rejects.toBeInstanceOf(ChainError);
+  await expect(htlc({ hash_lock: "aa".repeat(32) })).rejects.toBeInstanceOf(ChainError);
+  await expect(readLock(reader({
+    "/lock": { lock: { lock_id: LOCK, kind: "time-lock", state: "open" } },
+  }), LOCK)).rejects.toBeInstanceOf(ChainError);
+});
+
 test("asset creation keeps supply and distribution in base units when the precision cannot be trusted", () => {
   const amounts = (decimals: unknown, operations: unknown[] = []) => {
     const row = describeTransaction(item("ASSET_CREATE", {
