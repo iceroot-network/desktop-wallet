@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { parseOfferSummary, ROOT_ASSET_ID, rootRef, swapTakerRequest, type AssetRef, type OfferSummary } from "./assetOps";
 import { ask, parseAccountRecord, readAssetInfo, readRelease } from "./chainReads";
 import { addressProblemFor } from "./heartwood";
+import { pqErrorText } from "./pqKeys";
 import { PqError } from "./shared/wallet-ops/errors";
 import type { HeartwoodReader } from "./shared/wallet-ops/heartwood";
 import {
@@ -113,7 +114,8 @@ function matchTerms(actual: Terms, expected: Terms) {
 export type SwapDraft = {
   review: SwapReview;
   dispose: () => Promise<void>;
-  execute?: (current: () => void, record: (receipt: SwapReceipt) => void) => Promise<SwapResult>;
+  /** `refused` gets the reason of a refusal by the node: the reply to the site has no field for it. */
+  execute?: (current: () => void, record: (receipt: SwapReceipt) => void, refused?: (reason: string) => void) => Promise<SwapResult>;
 };
 
 export async function prepareSwap(ops: AccountOperations, request: SwapRequest, current: () => void): Promise<SwapDraft> {
@@ -230,7 +232,7 @@ export async function prepareSwap(ops: AccountOperations, request: SwapRequest, 
     check();
     review.trade = { ...terms, id: offerId, send: want, receive: give, fee, takerNonce, transactionId: shown.id };
     review.previous = previous;
-    return { review, dispose, execute: async (assertCurrent, record) => {
+    return { review, dispose, execute: async (assertCurrent, record, refused) => {
       await platform.lockSettled();
       check();
       assertCurrent();
@@ -253,6 +255,7 @@ export async function prepareSwap(ops: AccountOperations, request: SwapRequest, 
         } catch (error) {
           if (error instanceof PqError && error.code === "NotSent" && !sendWasAdmitted(error) && !sendOutcomeUnknown(error)) {
             await clearReceipt(ops, receipt);
+            refused?.(pqErrorText(error, "", "tROOT"));
             return { offerId, transactionId: id, status: "refused" };
           }
         }

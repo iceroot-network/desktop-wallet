@@ -42,7 +42,8 @@ type Action = (assertCurrent: () => void) => Promise<SwapResult>;
 const MAX_BYTES = 32_768;
 const MAX_AGE = 185_000;
 const encoder = new TextEncoder();
-class SwapError extends Error {}
+/** A refusal of this side with a sentence of its own. It never holds text from the site. */
+export class SwapError extends Error {}
 function check(ok: unknown, message = "This Swap request is invalid. Start a new request on Swap."): asserts ok {
   if (!ok) throw new SwapError(message);
 }
